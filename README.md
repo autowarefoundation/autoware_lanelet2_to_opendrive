@@ -21,7 +21,7 @@ The CARLA scenario-testing framework that used to live here as `autoware_carla_s
 
 ## Quick start (Docker)
 
-The Docker route mirrors CI exactly and avoids host build issues with the `lanelet2-python-api-for-autoware` C++ wrapper. The dependency is cloned from a public repository, so no GitHub token is needed.
+The Docker route mirrors CI and needs nothing on the host but Docker.
 
 ```bash
 # Build the slim conversion image (only needed once, or after dependency changes)
@@ -38,7 +38,7 @@ Arguments are passed verbatim to the `convert` CLI ([Hydra](https://hydra.cc/) s
 
 ## Local development (uv)
 
-For source edits and fast iteration, use `uv` directly. Note that the runtime dependency `lanelet2-python-api-for-autoware` builds from source against system Boost, so host installation is sensitive to the OS — Ubuntu 22.04 with Boost 1.74 (matching CI) is known to work; newer hosts may fail to compile.
+For source edits and fast iteration, use `uv` directly. Every dependency installs from a prebuilt wheel — the Lanelet2 Python API (`lanelet2` and `autoware_lanelet2_extension_python`) comes from [`simple-lanelet2`](https://pypi.org/project/simple-lanelet2/) — so no system packages or compiler are needed (Linux x86_64 and aarch64).
 
 ```bash
 # Install workspace dependencies into a local .venv

@@ -20,10 +20,7 @@ system libraries directly on their host.
 | `convert` | `l2o-convert:local` | Slim runtime image whose entrypoint is the `convert` CLI. Reuses the same `.venv` as `dev` and is intended for end users who only need conversion. |
 
 Both `dev` and `dev-nocarla` install the workspace via a single `uv sync --dev`
-invocation (the latter without the `carla` extra). Splitting that into
-separate runtime and dev syncs was attempted but produced non-deterministic
-builds of `lanelet2-python-api-for-autoware`'s C++ wrapper shared libraries —
-the single-sync approach is slightly larger but reliable.
+invocation (the latter without the `carla` extra).
 
 ## Architecture and CARLA
 
@@ -217,12 +214,6 @@ container runs as root by default; on Linux you can run with `--user
 
 `pyproject.toml` was modified without regenerating `uv.lock`. Run
 `uv lock` on the host, commit the updated `uv.lock`, then rebuild.
-
-### `import lanelet2 ... cannot open shared object file: liblanelet2_*.so`
-
-The dynamic loader couldn't find lanelet2's bundled libraries. The base image
-sets `LD_LIBRARY_PATH=/workspace/.venv/lib/python3.10/site-packages/lanelet2/lib`
-to fix this — if you derived a custom image, make sure that env is preserved.
 
 ### `import autoware_lanelet2_extension_python ... SystemError: initialization`
 

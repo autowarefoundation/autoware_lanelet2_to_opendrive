@@ -24,6 +24,7 @@ import lanelet2
 from lanelet2.routing import RoutingGraph
 
 from autoware_lanelet2_to_opendrive.projection_resolver import (
+    ScaledTransverseMercatorProjector,
     geo_reference_for_origin,
     resolve_projection,
     resolve_projection_from_hydra,
@@ -78,7 +79,7 @@ def load_lanelet2_map(
     lanelet2_path: Path,
     origin: Optional[lanelet2.io.Origin] = None,
     *,
-    projector: Optional[MGRSProjector] = None,
+    projector: Optional["MGRSProjector | ScaledTransverseMercatorProjector"] = None,
 ) -> lanelet2.core.LaneletMap:
     """
     Load Lanelet2 map from file with specified origin projection.
@@ -111,7 +112,11 @@ def load_lanelet2_map(
         projector = MGRSProjector(origin)
 
     try:
-        lanelet_map = lanelet2.io.load(str(lanelet2_path), projector)
+        if isinstance(projector, ScaledTransverseMercatorProjector):
+            lanelet_map = lanelet2.io.load(str(lanelet2_path), projector.binding)
+            projector.rescale_map(lanelet_map)
+        else:
+            lanelet_map = lanelet2.io.load(str(lanelet2_path), projector)
         print(f"Successfully loaded Lanelet2 map: {lanelet2_path}")
         print(f"  - Lanelets: {len(lanelet_map.laneletLayer)}")
         print(f"  - Linestrings: {len(lanelet_map.lineStringLayer)}")

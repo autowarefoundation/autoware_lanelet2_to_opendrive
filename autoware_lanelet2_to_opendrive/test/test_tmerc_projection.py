@@ -3,8 +3,8 @@
 Covers resolving a TransverseMercator ``map_projector_info.yaml`` (for both
 a UTM-style ``k_0=0.9996`` fixture and a Japan plane rectangular coordinate
 system ``k_0=0.9999`` fixture), the exact geoReference PROJ string, a pyproj
-round trip, end-to-end ``.osm`` -> ``.xodr`` conversion, that the C++
-projector binding actually applies ``scale_factor``, error handling for
+round trip, end-to-end ``.osm`` -> ``.xodr`` conversion, that the projector and a map
+loaded through it actually apply ``scale_factor``, error handling for
 invalid ``map_origin``/``scale_factor``, and that the MGRS path and the
 cached map-resolution path are unaffected.
 """
@@ -216,6 +216,34 @@ def test_tm_projector_binding_actually_uses_scale_factor():
     # roughly in proportion to the scale ratio.
     assert dist_k9999 > dist_k9996
     assert dist_k9999 / dist_k9996 == pytest.approx(0.9999 / 0.9996, rel=1e-3)
+
+
+def test_tm_k9999_loaded_map_points_match_pyproj():
+    """A map loaded through ``make_projector()`` must honor scale_factor.
+
+    ``lanelet2.io.load`` only accepts the binding's own projector types, so
+    a non-default scale factor is applied to the loaded points afterwards
+    (``ScaledTransverseMercatorProjector.rescale_map``). Every point must
+    land where an independent pyproj projection with ``k_0=0.9999`` puts
+    the node's latitude/longitude.
+    """
+    from autoware_lanelet2_to_opendrive.main import load_lanelet2_map
+
+    resolved = resolve_projection(_cfg(), TMERC_MINI_K9999_OSM)
+    lanelet_map = load_lanelet2_map(
+        TMERC_MINI_K9999_OSM, projector=resolved.make_projector()
+    )
+
+    transformer = Transformer.from_crs(
+        "EPSG:4326", EXPECTED_K9999_GEO_REFERENCE, always_xy=True
+    )
+    nodes = ET.parse(str(TMERC_MINI_K9999_OSM)).getroot().findall("node")
+    assert nodes
+    for node in nodes:
+        point = lanelet_map.pointLayer[int(node.get("id"))]
+        x, y = transformer.transform(float(node.get("lon")), float(node.get("lat")))
+        assert point.x == pytest.approx(x, abs=1e-6)
+        assert point.y == pytest.approx(y, abs=1e-6)
 
 
 # ---------------------------------------------------------------------------

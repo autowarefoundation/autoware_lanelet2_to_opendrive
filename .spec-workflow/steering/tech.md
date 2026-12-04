@@ -14,8 +14,7 @@ Command-line tool and Python library for converting HD map formats, specifically
 
 ### Key Dependencies/Libraries
 
-* **lanelet2** (>\=1.2.2): Core library for reading and manipulating Lanelet2 map data
-* **lanelet2-python-api-for-autoware**: TIER IV's custom Python bindings for Autoware-specific Lanelet2 functionality
+* **simple-lanelet2** (>\=1.4.0): Prebuilt wheel providing the `lanelet2` Python API and `autoware_lanelet2_extension_python` (Autoware-specific Lanelet2 functionality)
 * **scipy** (>\=1.9.0): Scientific computing library for mathematical operations and interpolation
 * **splines** (>\=0.3.3): Spline interpolation for smooth road geometry generation
 * **scenariogeneration** (>\=0.16.3): OpenDRIVE generation and manipulation library

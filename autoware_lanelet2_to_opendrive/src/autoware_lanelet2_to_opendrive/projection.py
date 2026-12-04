@@ -456,8 +456,8 @@ def latlon_to_tmerc_proj_string(lat_0: float, lon_0: float, scale_factor: float)
     """Build a Transverse Mercator PROJ string for OpenDRIVE geoReference.
 
     Pure string formatting -- no pyproj call. Mirrors the projection applied
-    by Autoware's ``TransverseMercatorProjector`` C++/Python binding, which
-    accepts an explicit central-meridian scale factor (``k``).
+    by :class:`.projection_resolver.ScaledTransverseMercatorProjector`, which
+    honors an explicit central-meridian scale factor (``k``).
 
     Args:
         lat_0: Origin latitude in decimal degrees.
