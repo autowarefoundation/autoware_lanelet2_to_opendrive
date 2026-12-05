@@ -275,7 +275,7 @@ class UtmConstants:
         zone_width_deg: Width (deg) of a UTM longitude zone.
         zone_count: Number of UTM longitude zones.
         param_tolerance: Absolute tolerance used when matching parsed PROJ
-            parameters (``+lat_0``, ``+lon_0``, ``+k_0``) against the
+            parameters (``+lat_0``, ``+lon_0``, ``+k`` or ``+k_0``) against the
             standard UTM values above.
     """
 

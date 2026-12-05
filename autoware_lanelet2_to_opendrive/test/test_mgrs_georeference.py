@@ -18,6 +18,7 @@ from pyproj import Transformer
 
 from autoware_lanelet2_to_opendrive.projection import (
     latlon_to_proj_string,
+    latlon_to_tmerc_proj_string,
     mgrs_grid_with_offset_to_proj_string,
     mgrs_to_proj_string,
     parse_mgrs_frame_proj_string,
@@ -28,13 +29,13 @@ from autoware_lanelet2_to_opendrive.projection_resolver import (
 
 TOKYO_GRID = "54SUE"
 EXPECTED_TOKYO_GEO_REFERENCE = (
-    "+proj=tmerc +lat_0=0 +lon_0=141 +k_0=0.9996 "
+    "+proj=tmerc +lat_0=0 +lon_0=141 +k=0.9996 "
     "+x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs"
 )
 
 SYDNEY_GRID = "56HLH"
 EXPECTED_SYDNEY_GEO_REFERENCE = (
-    "+proj=tmerc +lat_0=0 +lon_0=153 +k_0=0.9996 "
+    "+proj=tmerc +lat_0=0 +lon_0=153 +k=0.9996 "
     "+x_0=200000.0 +y_0=3800000.0 +datum=WGS84 +units=m +no_defs"
 )
 
@@ -54,6 +55,28 @@ def test_mgrs_to_proj_string_exact():
 
 def test_mgrs_to_proj_string_southern_hemisphere_exact():
     assert mgrs_to_proj_string(SYDNEY_GRID) == EXPECTED_SYDNEY_GEO_REFERENCE
+
+
+def test_geo_reference_names_the_scale_factor_k():
+    """LibCarla's geoReference parser (``GeoReferenceParser``) reads the scale
+    factor from ``+k`` alone and takes 1 without it, putting CARLA's
+    geolocation 1.6 km off on a Tokyo map; PROJ reads ``+k`` and ``+k_0``
+    alike."""
+    for proj in (
+        mgrs_to_proj_string(TOKYO_GRID),
+        latlon_to_tmerc_proj_string(35.61739731, 139.7797546, 0.9999),
+    ):
+        assert " +k=" in proj
+        assert "+k_0" not in proj
+
+
+def test_parse_mgrs_frame_proj_string_reads_the_k_0_spelling():
+    """A geoReference written as ``+k_0=`` (2.63 and earlier) still parses."""
+    legacy = EXPECTED_TOKYO_GEO_REFERENCE.replace("+k=", "+k_0=")
+    assert parse_mgrs_frame_proj_string(legacy) == parse_mgrs_frame_proj_string(
+        EXPECTED_TOKYO_GEO_REFERENCE
+    )
+    assert parse_mgrs_frame_proj_string(legacy) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -215,12 +238,15 @@ def test_parse_mgrs_frame_proj_string_inverts_geo_reference(grid, offset_x, offs
     "proj_string",
     [
         # TransverseMercator geoReference: lat_0/lon_0 is the real origin.
+        "+proj=tmerc +lat_0=35.68 +lon_0=139.69 +k=0.9999 +x_0=0 +y_0=0 "
+        "+datum=WGS84 +units=m +no_defs",
+        # ... as 2.63 and earlier spelled it.
         "+proj=tmerc +lat_0=35.68 +lon_0=139.69 +k_0=0.9999 +x_0=0 +y_0=0 "
         "+datum=WGS84 +units=m +no_defs",
         # Pre-#550 UTM geoReference.
         "+proj=utm +zone=54 +lat_0=35.68 +lon_0=139.69 +datum=WGS84 +units=m +no_defs",
         # tmerc with a non-UTM central meridian is not an MGRS frame.
-        "+proj=tmerc +lat_0=0 +lon_0=139.69 +k_0=0.9996 +x_0=1000 +y_0=-1000 "
+        "+proj=tmerc +lat_0=0 +lon_0=139.69 +k=0.9996 +x_0=1000 +y_0=-1000 "
         "+datum=WGS84 +units=m +no_defs",
     ],
 )

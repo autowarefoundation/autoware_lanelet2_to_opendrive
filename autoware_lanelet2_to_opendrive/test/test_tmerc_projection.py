@@ -36,13 +36,13 @@ EXPECTED_LAT = 35.61739731
 EXPECTED_LON = 139.7797546
 EXPECTED_SCALE_FACTOR = 0.9996
 EXPECTED_GEO_REFERENCE = (
-    "+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k_0=0.9996 "
+    "+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k=0.9996 "
     "+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
 )
 
 EXPECTED_K9999_SCALE_FACTOR = 0.9999
 EXPECTED_K9999_GEO_REFERENCE = (
-    "+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k_0=0.9999 "
+    "+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k=0.9999 "
     "+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
 )
 
