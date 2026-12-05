@@ -1,7 +1,11 @@
 """Tests for divergence/merge synthesis (issue #291)."""
 
 import inspect
+import math
 from unittest.mock import MagicMock
+
+import pytest
+
 
 from autoware_lanelet2_to_opendrive.config import DEFAULT_CONFIG
 from autoware_lanelet2_to_opendrive.divergence import (
@@ -18,10 +22,16 @@ from autoware_lanelet2_to_opendrive.divergence import (
 from autoware_lanelet2_to_opendrive.opendrive.enums import (
     ContactPoint,
     ElementType,
+    LaneType,
     TrafficRule,
 )
+from autoware_lanelet2_to_opendrive.opendrive.lane import Lane
+from autoware_lanelet2_to_opendrive.opendrive.lane_elements import LaneWidth
+from autoware_lanelet2_to_opendrive.opendrive.lane_section import LaneSection
+from autoware_lanelet2_to_opendrive.opendrive.lane_sections import Lanes
 from autoware_lanelet2_to_opendrive.opendrive.road import (
     Road,
+    _evaluate_planview_endpoint_with_heading,
     _resolve_candidate_road_ids,
 )
 
@@ -432,3 +442,277 @@ def test_apply_divergence_synthesis_falls_back_on_gate_failure(monkeypatch):
     args, kwargs = roads_by_id[185].add_successor.call_args
     assert kwargs["element_type"] == ElementType.ROAD
     assert kwargs["element_id"] == 186
+
+
+def _anchored_road_stub(road_id, anchors, start_xyz, end_xyz):
+    """A road stub whose lanes have anchors: ``anchors[(lane_id, at_start)]``.
+
+    RHT: lane ``-k`` is at ``sorted_index`` ``k - 1``.
+    """
+    r = _build_road_stub(road_id, end_xyz=end_xyz, start_xyz=start_xyz)
+    lane_count = max(-lane_id for lane_id, _ in anchors)
+    r.sorted_lanelet_ids = list(range(lane_count))
+    r.evaluate_lane_anchor_xyz = lambda sorted_index, at_start: anchors.get(
+        (-(sorted_index + 1), at_start)
+    )
+    return r
+
+
+def test_apply_divergence_synthesis_gates_on_lane_anchors_not_reference_lines(
+    monkeypatch,
+):
+    """A merge whose roads meet lane to lane, but not reference line to reference line.
+
+    Road 10's lane -1 continues as lane -1 of road 42 and road 11's lane -1
+    as lane -2, so road 11's reference line ends a lane width (3 m) from
+    road 42's while its lane meets road 42's exactly (Nishishinjuku roads
+    26 and 152 into road 27). Gating on the reference lines fell back to
+    linking road 42 to road 10 only, leaving road 11 linked one way, to a
+    road that does not link back.
+    """
+    sites = [
+        DivergenceSite(
+            road_id=42,
+            side=DivergenceSide.PREDECESSOR,
+            candidate_road_ids=[10, 11],
+        )
+    ]
+    roads_by_id = {
+        42: _anchored_road_stub(
+            42,
+            {(-1, True): (0.0, 0.0, 0.0), (-2, True): (0.0, -3.0, 0.0)},
+            start_xyz=(0.0, 0.0, 0.0),
+            end_xyz=(50.0, 0.0, 0.0),
+        ),
+        10: _anchored_road_stub(
+            10,
+            {(-1, False): (0.0, 0.0, 0.0)},
+            start_xyz=(-50.0, 0.0, 0.0),
+            end_xyz=(0.0, 0.0, 0.0),
+        ),
+        11: _anchored_road_stub(
+            11,
+            {(-1, False): (0.0, -3.0, 0.0)},
+            start_xyz=(-50.0, -3.0, 0.0),
+            end_xyz=(0.0, -3.0, 0.0),
+        ),
+    }
+    monkeypatch.setattr(
+        "autoware_lanelet2_to_opendrive.divergence._lane_pairs_for_site",
+        lambda *_a, **_kw: ([(-1, 10, -1), (-2, 11, -1)], {10, 11}),
+    )
+
+    result = apply_divergence_synthesis(
+        sites=sites,
+        roads_by_id=roads_by_id,
+        lanelet_map=MagicMock(),
+        routing_graph=MagicMock(),
+        lanelet_to_road=MagicMock(),
+        traffic_rule=TrafficRule.RHT,
+        starting_connecting_road_id=200,
+        starting_junction_id=2000,
+        endpoint_tolerance=0.5,
+        min_segment_length=0.01,
+    )
+
+    assert len(result.junctions) == 1
+    assert len(result.connecting_roads) == 2
+    for road_id in (10, 11):
+        kwargs = roads_by_id[road_id].add_successor.call_args.kwargs
+        assert kwargs["element_type"] == ElementType.JUNCTION
+    kwargs = roads_by_id[42].add_predecessor.call_args.kwargs
+    assert kwargs["element_type"] == ElementType.JUNCTION
+
+
+def _lane_section_stub(widths):
+    """A lane section whose right lanes ``-1, -2, ...`` have constant ``widths``."""
+    section = LaneSection(s_offset=0.0)
+    for index, width in enumerate(widths):
+        lane = Lane(lane_id=-(index + 1), lane_type=LaneType.DRIVING)
+        lane.widths.append(LaneWidth(s_offset=0.0, a=width))
+        section.right_lanes[lane.lane_id] = lane
+    return section
+
+
+def _posed_road_stub(road_id, pose, widths, *, at_start, length=20.0):
+    """A one-ended road stub: its lanes' anchor ``pose`` = ``(x, y, z, heading)``.
+
+    Every lane gets the same anchor; the tests use lane -1 only.
+    """
+    xyz = pose[:3]
+    r = _build_road_stub(road_id, end_xyz=xyz, start_xyz=xyz)
+    r.sorted_lanelet_ids = list(range(len(widths)))
+    r.evaluate_lane_anchor_xyz = lambda sorted_index, at_start: xyz
+    r.evaluate_lane_anchor_pose = lambda sorted_index, at_start: pose
+    r.lanes = Lanes(lane_sections=[_lane_section_stub(widths)])
+    r.length = length
+    return r
+
+
+def test_divergence_connectors_meet_their_lanes_edge_to_edge(monkeypatch):
+    """A synthetic connector leaves along its lanes' tangent, at their widths.
+
+    Road 1's lane forks into roads 2 and 3, whose lanes start where road 1's
+    ends, but for 12 mm of fitting noise across the road (Nishishinjuku road
+    154 into roads 26 and 152). Heading the connector along the vector
+    between the anchors turned its lane across the road, and its 3.5 m
+    default width matched neither lane, so neither lane border met.
+    """
+    heading = 0.19
+    normal = (-math.sin(heading), math.cos(heading))
+    fork = (100.0, 50.0, 2.0)
+    noisy = (fork[0] + 0.012 * normal[0], fork[1] + 0.012 * normal[1], fork[2])
+    roads_by_id = {
+        1: _posed_road_stub(1, (*fork, heading), [3.3], at_start=False),
+        2: _posed_road_stub(2, (*noisy, heading), [3.25], at_start=True),
+        3: _posed_road_stub(3, (*noisy, heading + 0.02), [3.2], at_start=True),
+    }
+    sites = [
+        DivergenceSite(
+            road_id=1, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[2, 3]
+        )
+    ]
+    monkeypatch.setattr(
+        "autoware_lanelet2_to_opendrive.divergence._lane_pairs_for_site",
+        lambda *_a, **_kw: ([(-1, 2, -1), (-1, 3, -1)], {2, 3}),
+    )
+
+    result = apply_divergence_synthesis(
+        sites=sites,
+        roads_by_id=roads_by_id,
+        lanelet_map=MagicMock(),
+        routing_graph=MagicMock(),
+        lanelet_to_road=MagicMock(),
+        traffic_rule=TrafficRule.RHT,
+        starting_connecting_road_id=200,
+        starting_junction_id=2000,
+        endpoint_tolerance=0.5,
+        min_segment_length=0.01,
+    )
+
+    assert len(result.connecting_roads) == 2
+    for connector in result.connecting_roads:
+        out_road = roads_by_id[connector.link.successor.element_id]
+        out_heading = out_road.evaluate_lane_anchor_pose(0, True)[3]
+        out_width = out_road.lanes.lane_sections[0].right_lanes[-1].widths[0].a
+        (geometry,) = connector.plan_view.geometries
+        (lane,) = connector.lanes.lane_sections[0].right_lanes.values()
+        (width,) = lane.widths
+
+        # Leaves road 1 along its tangent, at its lane's width ...
+        assert geometry.hdg == pytest.approx(heading, abs=1e-9)
+        assert (geometry.x, geometry.y) == pytest.approx(fork[:2], abs=1e-9)
+        assert width.a == pytest.approx(3.3, abs=1e-9)
+        # ... and arrives on the outgoing lane along its tangent, at its width.
+        end = _evaluate_planview_endpoint_with_heading(
+            connector.plan_view, at_start=False
+        )
+        assert end[:2] == pytest.approx(noisy[:2], abs=1e-6)
+        assert end[2] == pytest.approx(out_heading, abs=1e-6)
+        assert width.a + width.b * connector.length == pytest.approx(
+            out_width, abs=1e-9
+        )
+
+
+def test_sanity_gate_fails_on_lane_anchor_distance():
+    """Lane anchors further apart than the tolerance fail the gate."""
+    inputs = SanityGateInputs(
+        endpoint_road=(0.0, 0.0, 0.0),
+        endpoints_candidates={186: (0.0, 0.0, 0.0), 187: (0.0, 0.0, 0.0)},
+        lane_pairs=[(-1, 186, -1), (-2, 187, -1)],
+        all_successor_lanelet_road_ids={186, 187},
+        lane_pair_endpoints={
+            (-1, 186, -1): ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            (-2, 187, -1): ((0.0, -3.0, 0.0), (0.0, -2.0, 0.0)),
+        },
+    )
+    site = DivergenceSite(
+        road_id=185, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[186, 187]
+    )
+
+    ok, reason = sanity_gate_passes(site, inputs, endpoint_tolerance=0.5)
+    assert ok is False
+    assert "187" in reason
+
+
+def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
+    monkeypatch,
+):
+    """A fork and a merge at the same place make one junction.
+
+    Road 33's lane forks into roads 34 and 35 (a divergence at road 33's
+    end), and road 34 also takes road 32's two lanes (a merge at road 34's
+    start): Nishishinjuku roads 32-35. A junction per site linked road 33's
+    end and road 34's start to two junctions each, of which a road can name
+    only one, so each junction held connecting roads to or from a road that
+    did not link back to it.
+    """
+    merge = DivergenceSite(
+        road_id=34, side=DivergenceSide.PREDECESSOR, candidate_road_ids=[33, 32]
+    )
+    divergence = DivergenceSite(
+        road_id=33, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[34, 35]
+    )
+    roads_by_id = {road_id: _build_road_stub(road_id) for road_id in (32, 33, 34, 35)}
+    lane_pairs = {
+        34: ([(-1, 33, -1), (-2, 32, -1), (-3, 32, -2)], {32, 33}),
+        33: ([(-1, 34, -1), (-1, 35, -1)], {34, 35}),
+    }
+    monkeypatch.setattr(
+        "autoware_lanelet2_to_opendrive.divergence._lane_pairs_for_site",
+        lambda site, *_a, **_kw: lane_pairs[site.road_id],
+    )
+
+    result = apply_divergence_synthesis(
+        sites=[merge, divergence],
+        roads_by_id=roads_by_id,
+        lanelet_map=MagicMock(),
+        routing_graph=MagicMock(),
+        lanelet_to_road=MagicMock(),
+        traffic_rule=TrafficRule.RHT,
+        starting_connecting_road_id=200,
+        starting_junction_id=2000,
+        endpoint_tolerance=0.5,
+        min_segment_length=0.01,
+    )
+
+    assert len(result.junctions) == 1
+    junction = result.junctions[0]
+    # Road 33's lane into road 34 is one lane transition, described by both
+    # sites: it gets one connecting road.
+    transitions = {
+        (
+            road.link.predecessor.element_id,
+            road.lanes.lane_sections[0].right_lanes[-1].predecessor.id,
+            road.link.successor.element_id,
+            road.lanes.lane_sections[0].right_lanes[-1].successor.id,
+        )
+        for road in result.connecting_roads
+    }
+    assert len(transitions) == len(result.connecting_roads)
+    assert transitions == {
+        (32, -1, 34, -2),
+        (32, -2, 34, -3),
+        (33, -1, 34, -1),
+        (33, -1, 35, -1),
+    }
+    assert [road.id for road in result.connecting_roads] == [200, 201, 202, 203]
+    assert sorted(c.connecting_road for c in junction.connections) == [
+        200,
+        201,
+        202,
+        203,
+    ]
+    assert sorted(c.id for c in junction.connections) == [0, 1, 2, 3]
+    # Every road at the node links to that junction, and only to it.
+    for road_id, method in (
+        (32, "add_successor"),
+        (33, "add_successor"),
+        (34, "add_predecessor"),
+        (35, "add_predecessor"),
+    ):
+        calls = getattr(roads_by_id[road_id], method).call_args_list
+        assert calls, (road_id, method)
+        assert {(c.kwargs["element_type"], c.kwargs["element_id"]) for c in calls} == {
+            (ElementType.JUNCTION, junction.id)
+        }, (road_id, method)

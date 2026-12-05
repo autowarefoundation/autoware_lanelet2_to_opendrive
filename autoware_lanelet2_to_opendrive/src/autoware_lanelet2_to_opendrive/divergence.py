@@ -15,7 +15,7 @@ import logging
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Iterable, List, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from autoware_lanelet2_to_opendrive.config import DEFAULT_CONFIG
 
@@ -29,7 +29,12 @@ from autoware_lanelet2_to_opendrive.opendrive.elevation import (
     Elevation,
     ElevationProfile,
 )
-from autoware_lanelet2_to_opendrive.opendrive.geometry import ParamPoly3, PlanView
+from autoware_lanelet2_to_opendrive.opendrive.geometry import (
+    PARAM_RANGE_ARC_LENGTH,
+    PARAM_RANGE_NORMALIZED,
+    ParamPoly3,
+    PlanView,
+)
 from autoware_lanelet2_to_opendrive.opendrive.junction import (
     Connection,
     Junction,
@@ -47,6 +52,7 @@ from autoware_lanelet2_to_opendrive.opendrive.opendrive_dataclass import (
 )
 from autoware_lanelet2_to_opendrive.opendrive.road import (
     Road,
+    _evaluate_lane_width,
     _evaluate_planview_endpoint_with_heading,
 )
 from autoware_lanelet2_to_opendrive.opendrive.road_links import (
@@ -138,12 +144,28 @@ class SanityGateInputs:
             successor (or predecessor) lanelet of the source road resolves
             to. Must be a subset of ``set(candidate_road_ids)`` for the
             "group exhaustiveness" check to pass.
+        lane_pair_endpoints: optional ``(src_lane, cand_road, cand_lane) ->
+            (start_xyz, end_xyz)`` lane-anchor endpoints of each lane pair
+            (see :func:`_lane_anchor_xyz`). When a candidate has an anchored
+            pair, endpoint coincidence is checked on the lane anchors
+            instead of the reference lines: two roads that meet lane to
+            lane need not share a reference line, e.g. a one-lane road
+            whose lane continues as lane 2 of a wider road.
     """
 
     endpoint_road: Tuple[float, float, float]
     endpoints_candidates: Dict[int, Tuple[float, float, float]]
     lane_pairs: List[Tuple[int, int, int]]
     all_successor_lanelet_road_ids: Set[int]
+    lane_pair_endpoints: Optional[LanePairEndpoints] = None
+
+
+#: ``(src_lane, cand_road, cand_lane) -> (start_xyz, end_xyz)`` of a site's
+#: lane pairs, either end ``None`` where the road lacks the lane metadata.
+LanePairEndpoints = Dict[
+    Tuple[int, int, int],
+    Tuple[Optional[Tuple[float, float, float]], Optional[Tuple[float, float, float]]],
+]
 
 
 def _distance(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
@@ -163,8 +185,23 @@ def sanity_gate_passes(
     """
     candidate_set = set(site.candidate_road_ids)
 
-    # 1. Endpoint coincidence.
+    # 1. Endpoint coincidence -- of the lanes that meet, where their
+    #    anchors are known, else of the reference lines.
+    anchored: Dict[int, List[float]] = {}
+    for (_src_lane, cand_id, _cand_lane), (start, end) in (
+        inputs.lane_pair_endpoints or {}
+    ).items():
+        if start is not None and end is not None:
+            anchored.setdefault(cand_id, []).append(_distance(start, end))
     for cand_id in site.candidate_road_ids:
+        if cand_id in anchored:
+            if max(anchored[cand_id]) > endpoint_tolerance:
+                return (
+                    False,
+                    f"lane endpoint distance for candidate {cand_id} exceeds "
+                    f"{endpoint_tolerance:.3f} m",
+                )
+            continue
         cand_endpoint = inputs.endpoints_candidates.get(cand_id)
         if cand_endpoint is None:
             return False, f"missing endpoint for candidate road {cand_id}"
@@ -224,6 +261,62 @@ class SynthesisOutput:
     deferred_link_patch: Tuple[str, int, int]
 
 
+def _hermite_connector_geometry(
+    start_xyz: Tuple[float, float, float],
+    end_xyz: Tuple[float, float, float],
+    start_heading: float,
+    end_heading: float,
+    min_segment_length: float,
+) -> ParamPoly3:
+    """One ``paramPoly3`` from ``start_xyz`` along ``start_heading`` to ``end_xyz``.
+
+    Anchors closer than ``min_segment_length`` give a straight segment of
+    that length along ``start_heading`` (it overshoots ``end_xyz`` by at
+    most ``min_segment_length``). Otherwise the segment is the cubic
+    Hermite curve (``pRange="normalized"``) that leaves along
+    ``start_heading`` and arrives at ``end_xyz`` along ``end_heading``, its
+    tangent magnitude the chord length; its ``length`` is its arc length.
+    """
+    dx = end_xyz[0] - start_xyz[0]
+    dy = end_xyz[1] - start_xyz[1]
+    chord = math.hypot(dx, dy)
+    if chord < min_segment_length:
+        return ParamPoly3(
+            s=0.0,
+            x=start_xyz[0],
+            y=start_xyz[1],
+            hdg=start_heading,
+            length=min_segment_length,
+            bU=1.0,
+            pRange=PARAM_RANGE_ARC_LENGTH,
+        )
+    cos_h, sin_h = math.cos(start_heading), math.sin(start_heading)
+    # The end in the start's local frame, and the turn between the tangents.
+    u1 = dx * cos_h + dy * sin_h
+    v1 = -dx * sin_h + dy * cos_h
+    turn = math.atan2(
+        math.sin(end_heading - start_heading), math.cos(end_heading - start_heading)
+    )
+    geometry = ParamPoly3(
+        s=0.0,
+        x=start_xyz[0],
+        y=start_xyz[1],
+        hdg=start_heading,
+        length=chord,
+        aU=0.0,
+        bU=chord,
+        cU=3.0 * u1 - 2.0 * chord - chord * math.cos(turn),
+        dU=chord + chord * math.cos(turn) - 2.0 * u1,
+        aV=0.0,
+        bV=0.0,
+        cV=3.0 * v1 - chord * math.sin(turn),
+        dV=chord * math.sin(turn) - 2.0 * v1,
+        pRange=PARAM_RANGE_NORMALIZED,
+    )
+    geometry.length = geometry.arc_length()
+    return geometry
+
+
 def _make_zero_length_connecting_road(
     road_id: int,
     junction_id: int,
@@ -239,6 +332,9 @@ def _make_zero_length_connecting_road(
     to_lane: int,
     fallback_heading: float = 0.0,
     lane_width: float = 3.5,
+    start_heading: Optional[float] = None,
+    end_heading: Optional[float] = None,
+    end_lane_width: Optional[float] = None,
 ) -> Road:
     """Build a single-segment single-lane connecting road floored at ``min_segment_length``.
 
@@ -257,33 +353,49 @@ def _make_zero_length_connecting_road(
     the world X axis.  The lane carries lane-level predecessor/successor
     links from ``from_lane`` to ``to_lane`` and a constant ``lane_width``
     so the eventual XML always emits a ``<width>`` element.
+
+    ``start_heading`` / ``end_heading`` are the tangents of the lanes the
+    connector joins (see :func:`_lane_end`). When ``start_heading`` is given
+    the connector leaves along it instead of along the vector between the
+    two anchors -- which, for anchors meant to coincide, is numerical noise
+    and can point across the road, turning the connector's lane sideways --
+    and, when the anchors are further apart than ``min_segment_length``,
+    is a cubic Hermite curve that also arrives along ``end_heading``.
+    ``end_lane_width`` makes the lane taper linearly from ``lane_width`` to
+    it, so the connector's lane meets both lanes edge to edge.
     """
     dx = end_xyz[0] - start_xyz[0]
     dy = end_xyz[1] - start_xyz[1]
     raw_length = math.sqrt(dx * dx + dy * dy)
-    length = max(raw_length, min_segment_length)
-    heading = math.atan2(dy, dx) if raw_length > 1e-9 else fallback_heading
-
-    plan_view = PlanView(
-        geometries=[
-            ParamPoly3(
-                s=0.0,
-                x=start_xyz[0],
-                y=start_xyz[1],
-                hdg=heading,
-                length=length,
-                aU=0.0,
-                bU=1.0,
-                cU=0.0,
-                dU=0.0,
-                aV=0.0,
-                bV=0.0,
-                cV=0.0,
-                dV=0.0,
-                pRange="arcLength",
-            )
-        ]
-    )
+    if start_heading is None:
+        length = max(raw_length, min_segment_length)
+        heading = math.atan2(dy, dx) if raw_length > 1e-9 else fallback_heading
+        geometry = ParamPoly3(
+            s=0.0,
+            x=start_xyz[0],
+            y=start_xyz[1],
+            hdg=heading,
+            length=length,
+            aU=0.0,
+            bU=1.0,
+            cU=0.0,
+            dU=0.0,
+            aV=0.0,
+            bV=0.0,
+            cV=0.0,
+            dV=0.0,
+            pRange="arcLength",
+        )
+    else:
+        geometry = _hermite_connector_geometry(
+            start_xyz,
+            end_xyz,
+            start_heading,
+            start_heading if end_heading is None else end_heading,
+            min_segment_length,
+        )
+        length = geometry.length
+    plan_view = PlanView(geometries=[geometry])
 
     # Linear elevation profile so the connector matches the linked roads'
     # z at both endpoints. Without this the synthesised road serializes
@@ -315,7 +427,7 @@ def _make_zero_length_connecting_road(
         LaneWidth(
             s_offset=0.0,
             a=lane_width,
-            b=0.0,
+            b=0.0 if end_lane_width is None else (end_lane_width - lane_width) / length,
             c=0.0,
             d=0.0,
         )
@@ -380,6 +492,9 @@ def synthesise_junction_for_site(
             Tuple[Tuple[float, float, float], Tuple[float, float, float]],
         ]
         | None
+    ) = None,
+    lane_pair_ends: (
+        Dict[Tuple[int, int, int], Tuple[LaneEnd | None, LaneEnd | None]] | None
     ) = None,
 ) -> SynthesisOutput:
     """Build one synthetic :class:`Junction` plus N zero-length connecting roads.
@@ -453,6 +568,21 @@ def synthesise_junction_for_site(
                 if anchored_end is not None:
                     end_xyz = anchored_end
 
+        # Lane ends, where known, also fix the connector's tangents and
+        # widths, so its lane meets both lanes edge to edge.
+        start_end = (lane_pair_ends or {}).get((src_lane, cand_road_id, cand_lane))
+        lane_geometry: Dict[str, float] = {}
+        if start_end is not None and None not in start_end:
+            start_lane, end_lane = start_end
+            assert start_lane is not None and end_lane is not None
+            start_xyz, end_xyz = start_lane.xyz, end_lane.xyz
+            lane_geometry = {
+                "start_heading": start_lane.heading,
+                "end_heading": end_lane.heading,
+                "lane_width": start_lane.width,
+                "end_lane_width": end_lane.width,
+            }
+
         road = _make_zero_length_connecting_road(
             road_id=next_road_id,
             junction_id=junction.id,
@@ -467,7 +597,7 @@ def synthesise_junction_for_site(
             from_lane=from_lane,
             to_lane=to_lane,
             fallback_heading=fallback_heading,
-            lane_width=lane_width,
+            **{"lane_width": lane_width, **lane_geometry},
         )
 
         connecting_roads.append(road)
@@ -544,6 +674,61 @@ def _lane_anchor_xyz(
     return evaluator(sorted_index=sorted_index, at_start=at_start)
 
 
+@dataclass(frozen=True)
+class LaneEnd:
+    """Where a lane ends, as a connector joining it has to meet it.
+
+    Attributes:
+        xyz: the lane's anchor point (see :func:`_lane_anchor_xyz`).
+        heading: the road's reference-line tangent there.
+        width: the lane's width there.
+    """
+
+    xyz: Tuple[float, float, float]
+    heading: float
+    width: float
+
+
+def _lane_end(
+    road: Road | None,
+    lane_id: int,
+    *,
+    at_start: bool,
+    traffic_rule: TrafficRule,
+) -> LaneEnd | None:
+    """The :class:`LaneEnd` of OpenDRIVE lane ``lane_id`` at a road end.
+
+    ``None`` when the road lacks the metadata (see :func:`_lane_anchor_xyz`)
+    or the lane has no width there.
+    """
+    if road is None:
+        return None
+    sorted_lanelet_ids = getattr(road, "sorted_lanelet_ids", None)
+    evaluator = getattr(road, "evaluate_lane_anchor_pose", None)
+    lanes = getattr(road, "lanes", None)
+    if sorted_lanelet_ids is None or evaluator is None or lanes is None:
+        return None
+    n = len(sorted_lanelet_ids)
+    if traffic_rule == TrafficRule.LHT:
+        sorted_index = n - lane_id
+    else:
+        sorted_index = -lane_id - 1
+    if not (0 <= sorted_index < n) or not lanes.lane_sections:
+        return None
+    pose = evaluator(sorted_index=sorted_index, at_start=at_start)
+    if pose is None:
+        return None
+    section = lanes.lane_sections[0] if at_start else lanes.lane_sections[-1]
+    lane = (section.left_lanes if lane_id > 0 else section.right_lanes).get(lane_id)
+    if lane is None:
+        return None
+    s = (0.0 if at_start else road.length) - section.s_offset
+    width = _evaluate_lane_width(lane, s)
+    if width is None:
+        return None
+    return LaneEnd(xyz=pose[:3], heading=pose[3], width=width)
+
+
 def _lane_pairs_for_site(
     site: DivergenceSite,
     roads_by_id: Dict[int, Road],
@@ -605,6 +790,120 @@ def _lane_pairs_for_site(
     return pairs, neighbour_road_ids
 
 
+@dataclass(frozen=True)
+class _PreparedSite:
+    """A site that passed the sanity gate, with what synthesising it needs."""
+
+    site: DivergenceSite
+    inputs: SanityGateInputs
+    fallback_heading: float
+    lane_pair_endpoints: LanePairEndpoints
+    lane_pair_ends: Dict[Tuple[int, int, int], Tuple[LaneEnd | None, LaneEnd | None]]
+
+
+def _site_road_ends(site: DivergenceSite) -> List[Tuple[int, str]]:
+    """The ``(road_id, "start" | "end")`` road ends that meet at a site."""
+    source_end = "end" if site.is_divergence else "start"
+    candidate_end = "start" if site.is_divergence else "end"
+    return [(site.road_id, source_end)] + [
+        (cand_id, candidate_end) for cand_id in site.candidate_road_ids
+    ]
+
+
+def _group_sites_by_node(
+    prepared: List[_PreparedSite],
+) -> List[List[_PreparedSite]]:
+    """Group sites that share a road end, in the order of their first site."""
+    parent = list(range(len(prepared)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: Dict[Tuple[int, str], int] = {}
+    for index, entry in enumerate(prepared):
+        for road_end in _site_road_ends(entry.site):
+            if road_end in owner:
+                parent[find(index)] = find(owner[road_end])
+            else:
+                owner[road_end] = index
+    groups: Dict[int, List[_PreparedSite]] = {}
+    for index, entry in enumerate(prepared):
+        groups.setdefault(find(index), []).append(entry)
+    return sorted(groups.values(), key=lambda g: prepared.index(g[0]))
+
+
+def _merge_synthesis_outputs(
+    outputs: List[SynthesisOutput], starting_connecting_road_id: int
+) -> Tuple[Junction, List[Road]]:
+    """Merge the junctions synthesised for the sites of one node into one.
+
+    A lane transition two sites both describe (a lane of the forking road
+    that continues into the road that also takes another road's lanes) gets
+    one connecting road. Connecting roads are renumbered from
+    ``starting_connecting_road_id`` and connections from 0, in order.
+    """
+    junction = outputs[0].junction
+    if len(outputs) == 1:
+        return junction, list(outputs[0].connecting_roads)
+    merged = Junction(id=junction.id, name=junction.name, connections=[])
+    roads: List[Road] = []
+    seen: Set[Tuple[int, int, int, int]] = set()
+    for output in outputs:
+        connection_by_road = {c.connecting_road: c for c in output.junction.connections}
+        for road in output.connecting_roads:
+            connection = connection_by_road[road.id]
+            section = road.lanes.lane_sections[0]
+            (lane,) = {**section.left_lanes, **section.right_lanes}.values()
+            key = (
+                connection.incoming_road,
+                connection.lane_links[0].from_lane,
+                road.link.successor.element_id,
+                lane.successor.id,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            road.id = starting_connecting_road_id + len(roads)
+            connection.connecting_road = road.id
+            connection.id = len(merged.connections)
+            merged.connections.append(connection)
+            roads.append(road)
+    return merged, roads
+
+
+def _patch_site_links(
+    site: DivergenceSite, roads_by_id: Dict[int, Road], junction_id: int
+) -> None:
+    """Link the site's source road and candidates to its junction.
+
+    The candidates are patched on the mirror side so both sides agree on
+    the junction link (#291 review). Without this the candidates retain
+    their direct road->road links from construct_from_lanelet_map and the
+    topology becomes inconsistent.
+    """
+    source_road = roads_by_id[site.road_id]
+    for road, is_source in [(source_road, True)] + [
+        (roads_by_id[c], False) for c in site.candidate_road_ids if c in roads_by_id
+    ]:
+        # The source road's divergence end is its end; a candidate's is
+        # its start (and the mirror image for a merge).
+        if site.is_divergence == is_source:
+            road.add_successor(
+                element_id=junction_id,
+                element_type=ElementType.JUNCTION,
+                contact_point=None,
+            )
+        else:
+            road.add_predecessor(
+                element_id=junction_id,
+                element_type=ElementType.JUNCTION,
+                contact_point=None,
+            )
+
+
 def apply_divergence_synthesis(
     sites: List[DivergenceSite],
     roads_by_id: Dict[int, Road],
@@ -629,6 +928,7 @@ def apply_divergence_synthesis(
 
     out_junctions: List[Junction] = []
     out_connecting_roads: List[Road] = []
+    prepared: List[_PreparedSite] = []
 
     for site in sites:
         source_road = roads_by_id.get(site.road_id)
@@ -667,11 +967,64 @@ def apply_divergence_synthesis(
             site, roads_by_id, lanelet_map, routing_graph, lanelet_to_road
         )
 
+        # Per-pair lane-aware anchor endpoints. For divergence the source
+        # side uses ``Road.evaluate_lane_anchor_xyz(lane_index, at_start=
+        # False)`` so each connector terminates on the lane edge of the
+        # source's specific src_lane; the candidate side uses
+        # ``at_start=True`` on the candidate's cand_lane.  For merge it is
+        # mirrored.  When the source/candidate road lacks the metadata
+        # required by ``evaluate_lane_anchor_xyz`` (sorted_lanelet_ids,
+        # lanes, plan_view), we fall back to the road's reference
+        # endpoint by leaving the entry as ``None`` — the synthesiser
+        # then uses ``inputs.endpoint_road`` / ``endpoints_candidates``.
+        lane_pair_endpoints: LanePairEndpoints = {}
+        lane_pair_ends: Dict[
+            Tuple[int, int, int], Tuple[LaneEnd | None, LaneEnd | None]
+        ] = {}
+        for src_lane, cand_road_id, cand_lane in lane_pairs:
+            cand_road = roads_by_id.get(cand_road_id)
+            if site.is_divergence:
+                src_anchor = _lane_anchor_xyz(
+                    source_road, src_lane, at_start=False, traffic_rule=traffic_rule
+                )
+                cand_anchor = _lane_anchor_xyz(
+                    cand_road, cand_lane, at_start=True, traffic_rule=traffic_rule
+                )
+                start_anchor, end_anchor = src_anchor, cand_anchor
+            else:
+                src_anchor = _lane_anchor_xyz(
+                    source_road, src_lane, at_start=True, traffic_rule=traffic_rule
+                )
+                cand_anchor = _lane_anchor_xyz(
+                    cand_road, cand_lane, at_start=False, traffic_rule=traffic_rule
+                )
+                start_anchor, end_anchor = cand_anchor, src_anchor
+            lane_pair_endpoints[(src_lane, cand_road_id, cand_lane)] = (
+                start_anchor,
+                end_anchor,
+            )
+            src_end = _lane_end(
+                source_road,
+                src_lane,
+                at_start=not site.is_divergence,
+                traffic_rule=traffic_rule,
+            )
+            cand_end = _lane_end(
+                cand_road,
+                cand_lane,
+                at_start=site.is_divergence,
+                traffic_rule=traffic_rule,
+            )
+            lane_pair_ends[(src_lane, cand_road_id, cand_lane)] = (
+                (src_end, cand_end) if site.is_divergence else (cand_end, src_end)
+            )
+
         gate_inputs = SanityGateInputs(
             endpoint_road=endpoint_road,
             endpoints_candidates=endpoints_candidates,
             lane_pairs=lane_pairs,
             all_successor_lanelet_road_ids=neighbour_road_ids,
+            lane_pair_endpoints=lane_pair_endpoints,
         )
         ok, reason = sanity_gate_passes(site, gate_inputs, endpoint_tolerance)
         if not ok:
@@ -709,97 +1062,51 @@ def apply_divergence_synthesis(
             if endpoint_with_heading is not None:
                 fallback_heading = endpoint_with_heading[2]
 
-        # Per-pair lane-aware anchor endpoints. For divergence the source
-        # side uses ``Road.evaluate_lane_anchor_xyz(lane_index, at_start=
-        # False)`` so each connector terminates on the lane edge of the
-        # source's specific src_lane; the candidate side uses
-        # ``at_start=True`` on the candidate's cand_lane.  For merge it is
-        # mirrored.  When the source/candidate road lacks the metadata
-        # required by ``evaluate_lane_anchor_xyz`` (sorted_lanelet_ids,
-        # lanes, plan_view), we fall back to the road's reference
-        # endpoint by leaving the entry as ``None`` — the synthesiser
-        # then uses ``inputs.endpoint_road`` / ``endpoints_candidates``.
-        lane_pair_endpoints: Dict[
-            Tuple[int, int, int],
-            Tuple[
-                Tuple[float, float, float] | None,
-                Tuple[float, float, float] | None,
-            ],
-        ] = {}
-        for src_lane, cand_road_id, cand_lane in lane_pairs:
-            cand_road = roads_by_id.get(cand_road_id)
-            if site.is_divergence:
-                src_anchor = _lane_anchor_xyz(
-                    source_road, src_lane, at_start=False, traffic_rule=traffic_rule
-                )
-                cand_anchor = _lane_anchor_xyz(
-                    cand_road, cand_lane, at_start=True, traffic_rule=traffic_rule
-                )
-                start_anchor, end_anchor = src_anchor, cand_anchor
-            else:
-                src_anchor = _lane_anchor_xyz(
-                    source_road, src_lane, at_start=True, traffic_rule=traffic_rule
-                )
-                cand_anchor = _lane_anchor_xyz(
-                    cand_road, cand_lane, at_start=False, traffic_rule=traffic_rule
-                )
-                start_anchor, end_anchor = cand_anchor, src_anchor
-            lane_pair_endpoints[(src_lane, cand_road_id, cand_lane)] = (
-                start_anchor,
-                end_anchor,
+        prepared.append(
+            _PreparedSite(
+                site=site,
+                inputs=gate_inputs,
+                fallback_heading=fallback_heading,
+                lane_pair_endpoints=lane_pair_endpoints,
+                lane_pair_ends=lane_pair_ends,
             )
-
-        synthesis = synthesise_junction_for_site(
-            site=site,
-            inputs=gate_inputs,
-            starting_connecting_road_id=next_road_id,
-            junction_id=next_junction_id,
-            traffic_rule=traffic_rule,
-            min_segment_length=min_segment_length,
-            fallback_heading=fallback_heading,
-            lane_width=DEFAULT_CONFIG.geometry.divergence_default_lane_width,
-            lane_pair_endpoints=lane_pair_endpoints,
         )
 
-        out_junctions.append(synthesis.junction)
-        out_connecting_roads.extend(synthesis.connecting_roads)
-        next_road_id += len(synthesis.connecting_roads)
+    # Sites that share a road end describe one node of the road network --
+    # e.g. a road whose lane forks into two roads, one of which also takes
+    # the lanes of a second road: a divergence and a merge at the same
+    # place. Each node gets one junction; a junction per site would link
+    # the shared road to two junctions at one end, of which it can name
+    # only the one written last.
+    for group in _group_sites_by_node(prepared):
+        outputs: List[SynthesisOutput] = []
+        group_next_road_id = next_road_id
+        for entry in group:
+            output = synthesise_junction_for_site(
+                site=entry.site,
+                inputs=entry.inputs,
+                starting_connecting_road_id=group_next_road_id,
+                junction_id=next_junction_id,
+                traffic_rule=traffic_rule,
+                min_segment_length=min_segment_length,
+                fallback_heading=entry.fallback_heading,
+                lane_width=DEFAULT_CONFIG.geometry.divergence_default_lane_width,
+                lane_pair_endpoints=entry.lane_pair_endpoints,
+                lane_pair_ends=entry.lane_pair_ends,
+            )
+            group_next_road_id += len(output.connecting_roads)
+            outputs.append(output)
+        junction, connecting_roads = _merge_synthesis_outputs(
+            outputs, starting_connecting_road_id=next_road_id
+        )
+
+        out_junctions.append(junction)
+        out_connecting_roads.extend(connecting_roads)
+        next_road_id += len(connecting_roads)
         next_junction_id += 1
 
-        side, _src, jid = synthesis.deferred_link_patch
-        if side == "successor":
-            source_road.add_successor(
-                element_id=jid,
-                element_type=ElementType.JUNCTION,
-                contact_point=None,
-            )
-        else:
-            source_road.add_predecessor(
-                element_id=jid,
-                element_type=ElementType.JUNCTION,
-                contact_point=None,
-            )
-
-        # Mirror-side patch on each candidate so both sides agree on the
-        # junction link (#291 review). Without this the candidates retain
-        # their direct road->road links from construct_from_lanelet_map and
-        # the topology becomes inconsistent.
-        for cand_id in site.candidate_road_ids:
-            cand_road = roads_by_id.get(cand_id)
-            if cand_road is None:
-                continue
-            if site.is_divergence:
-                cand_road.add_predecessor(
-                    element_id=jid,
-                    element_type=ElementType.JUNCTION,
-                    contact_point=None,
-                )
-            else:
-                cand_road.add_successor(
-                    element_id=jid,
-                    element_type=ElementType.JUNCTION,
-                    contact_point=None,
-                )
+        for entry in group:
+            _patch_site_links(entry.site, roads_by_id, junction.id)
 
     return DivergenceSynthesisResult(
         junctions=out_junctions, connecting_roads=out_connecting_roads

@@ -340,10 +340,12 @@ def test_gap_matches_the_closed_form(connector_map):
 def _is_synthetic_stub(road_elem) -> bool:
     """True for a connector emitted by ``_make_zero_length_connecting_road``.
 
-    Those connectors bridge two anchors that are meant to coincide and take
-    their heading from the vector between them, which at that scale is
-    numerical noise.  They are a separate defect on a separate code path,
-    and the reference-line pinning this module tests never reaches them.
+    Those connectors bridge two anchors that are meant to coincide.  Where
+    the lanes' tangents are known they leave along the incoming one, and
+    only those whose anchors are closer than the minimum segment length are
+    still straight; the rest are Hermite curves pinned to both tangents and
+    fall in this test's scope.  The reference-line pinning this module
+    tests never reaches them.
 
     They are recognised by what they *are* in the emitted file -- a single
     ``paramPoly3`` segment with ``v(p) = 0``, i.e. a straight line -- rather
@@ -429,7 +431,7 @@ def test_pinned_junction_contacts_agree_on_heading(nishishinjuku_xodr):
 
     On nishishinjuku exactly one contact is declined: road 299 ends on
     lanelet 301024, whose end cut is skewed about 41 deg off its boundaries,
-    so its reference line ends on a 139.6 deg tangent, while connector 601
+    so its reference line ends on a 139.6 deg tangent, while connector 671
     (lanelet 301030, 2.6 m long) runs at 99.4 deg.  It appeared when
     ``conf/map/nishishinjuku.yaml`` stopped merging those lanelets into
     longer ones.  The 40 deg break there is a known defect outside this
@@ -437,7 +439,8 @@ def test_pinned_junction_contacts_agree_on_heading(nishishinjuku_xodr):
     end tangent perpendicular to its end cut, which assumes a square cut.
     Road IDs follow the order in which the Lanelet2 bindings iterate the
     map's lanelets: with lanelet2-python-api-for-autoware these two roads
-    were 300 and 644.
+    were 300 and 644.  Connecting-road IDs also follow the number of
+    synthetic divergence/merge connecting roads, which are numbered first.
 
     Without the heading override this fails on nishishinjuku; the offender
     count depends on the base, so it is deliberately not quoted here.  The
@@ -523,7 +526,7 @@ def test_pinned_junction_contacts_agree_on_heading(nishishinjuku_xodr):
 
     # (connecting road, incoming road, contactPoint) of every contact whose
     # heading pin the guard is expected to decline; see the docstring.
-    EXPECTED_DECLINED = {(601, 299, "start")}
+    EXPECTED_DECLINED = {(671, 299, "start")}
     declined_keys = {(c, i, p) for c, i, p, _ in declined}
     assert declined_keys == EXPECTED_DECLINED, (
         "the set of contacts beyond the "

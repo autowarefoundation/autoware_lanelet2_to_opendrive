@@ -1198,6 +1198,7 @@ class _Lanelet2ToOpenDRIVEConverter:
         # in odrviewer/CARLA (spec 2026-05-22-junction-lanelink-omission).
         from autoware_lanelet2_to_opendrive.direct_junction_completion import (
             complete_direct_junction_lanelinks,
+            link_lanes_to_synthetic_connectors,
         )
 
         junction_lanelet_id_set: Set[int] = {ll.id for ll in junction_lanelets}
@@ -1216,6 +1217,7 @@ class _Lanelet2ToOpenDRIVEConverter:
             min_segment_length=DEFAULT_CONFIG.geometry.divergence_min_segment_length,
         )
         connecting_roads = connecting_roads + completion_roads
+        synthetic_connectors = synthetic_connecting_roads + completion_roads
 
         # Step 3: Create bidirectional mappings
         mapping = self._build_road_lanelet_mappings(lanelet_to_road_id)
@@ -1238,6 +1240,8 @@ class _Lanelet2ToOpenDRIVEConverter:
             junctions,
             routing_graph=regular_result.routing_graph,
         )
+
+        link_lanes_to_synthetic_connectors(synthetic_connectors, all_roads)
 
         # Step 5: Extract and assign signals. Reuse the same routing graph the
         # divergence / junction-completion / connection passes already share —
