@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "autoware-lanelet2-to-opendrive"
-version = "2.63.0"
+version = "2.63.1"
 source = { editable = "autoware_lanelet2_to_opendrive" }
 dependencies = [
     { name = "asam-qc-opendrive" },
