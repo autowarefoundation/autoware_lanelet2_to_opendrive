@@ -633,3 +633,86 @@ def test_sanity_gate_fails_on_lane_anchor_distance():
     ok, reason = sanity_gate_passes(site, inputs, endpoint_tolerance=0.5)
     assert ok is False
     assert "187" in reason
+
+
+@pytest.mark.xfail(strict=True, reason="one junction per site")
+def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
+    monkeypatch,
+):
+    """A fork and a merge at the same place make one junction.
+
+    Road 33's lane forks into roads 34 and 35 (a divergence at road 33's
+    end), and road 34 also takes road 32's two lanes (a merge at road 34's
+    start): Nishishinjuku roads 32-35. A junction per site linked road 33's
+    end and road 34's start to two junctions each, of which a road can name
+    only one, so each junction held connecting roads to or from a road that
+    did not link back to it.
+    """
+    merge = DivergenceSite(
+        road_id=34, side=DivergenceSide.PREDECESSOR, candidate_road_ids=[33, 32]
+    )
+    divergence = DivergenceSite(
+        road_id=33, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[34, 35]
+    )
+    roads_by_id = {road_id: _build_road_stub(road_id) for road_id in (32, 33, 34, 35)}
+    lane_pairs = {
+        34: ([(-1, 33, -1), (-2, 32, -1), (-3, 32, -2)], {32, 33}),
+        33: ([(-1, 34, -1), (-1, 35, -1)], {34, 35}),
+    }
+    monkeypatch.setattr(
+        "autoware_lanelet2_to_opendrive.divergence._lane_pairs_for_site",
+        lambda site, *_a, **_kw: lane_pairs[site.road_id],
+    )
+
+    result = apply_divergence_synthesis(
+        sites=[merge, divergence],
+        roads_by_id=roads_by_id,
+        lanelet_map=MagicMock(),
+        routing_graph=MagicMock(),
+        lanelet_to_road=MagicMock(),
+        traffic_rule=TrafficRule.RHT,
+        starting_connecting_road_id=200,
+        starting_junction_id=2000,
+        endpoint_tolerance=0.5,
+        min_segment_length=0.01,
+    )
+
+    assert len(result.junctions) == 1
+    junction = result.junctions[0]
+    # Road 33's lane into road 34 is one lane transition, described by both
+    # sites: it gets one connecting road.
+    transitions = sorted(
+        (
+            road.link.predecessor.element_id,
+            road.lanes.lane_sections[0].right_lanes[-1].predecessor.id,
+            road.link.successor.element_id,
+            road.lanes.lane_sections[0].right_lanes[-1].successor.id,
+        )
+        for road in result.connecting_roads
+    )
+    assert transitions == [
+        (32, -1, 34, -2),
+        (32, -2, 34, -3),
+        (33, -1, 34, -1),
+        (33, -1, 35, -1),
+    ]
+    assert [road.id for road in result.connecting_roads] == [200, 201, 202, 203]
+    assert sorted(c.connecting_road for c in junction.connections) == [
+        200,
+        201,
+        202,
+        203,
+    ]
+    assert sorted(c.id for c in junction.connections) == [0, 1, 2, 3]
+    # Every road at the node links to that junction, and only to it.
+    for road_id, method in (
+        (32, "add_successor"),
+        (33, "add_successor"),
+        (34, "add_predecessor"),
+        (35, "add_predecessor"),
+    ):
+        calls = getattr(roads_by_id[road_id], method).call_args_list
+        assert calls, (road_id, method)
+        assert {(c.kwargs["element_type"], c.kwargs["element_id"]) for c in calls} == {
+            (ElementType.JUNCTION, junction.id)
+        }, (road_id, method)
