@@ -146,11 +146,11 @@ class SanityGateInputs:
             "group exhaustiveness" check to pass.
         lane_pair_endpoints: optional ``(src_lane, cand_road, cand_lane) ->
             (start_xyz, end_xyz)`` lane-anchor endpoints of each lane pair
-            (see :func:`_lane_anchor_xyz`). Where a candidate has an anchored
+            (see :func:`_lane_anchor_xyz`). When a candidate has an anchored
             pair, endpoint coincidence is checked on the lane anchors
-            instead of the reference lines: roads that meet lane to lane
-            need not share a reference line, e.g. a one-lane road whose
-            lane continues as lane 2 of a wider road.
+            instead of the reference lines: two roads that meet lane to
+            lane need not share a reference line, e.g. a one-lane road
+            whose lane continues as lane 2 of a wider road.
     """
 
     endpoint_road: Tuple[float, float, float]
@@ -185,8 +185,8 @@ def sanity_gate_passes(
     """
     candidate_set = set(site.candidate_road_ids)
 
-    # 1. Endpoint coincidence -- of the lanes that meet where their anchors
-    #    are known, else of the reference lines.
+    # 1. Endpoint coincidence -- of the lanes that meet, where their
+    #    anchors are known, else of the reference lines.
     anchored: Dict[int, List[float]] = {}
     for (_src_lane, cand_id, _cand_lane), (start, end) in (
         inputs.lane_pair_endpoints or {}
@@ -790,6 +790,120 @@ def _lane_pairs_for_site(
     return pairs, neighbour_road_ids
 
 
+@dataclass(frozen=True)
+class _PreparedSite:
+    """A site that passed the sanity gate, with what synthesising it needs."""
+
+    site: DivergenceSite
+    inputs: SanityGateInputs
+    fallback_heading: float
+    lane_pair_endpoints: LanePairEndpoints
+    lane_pair_ends: Dict[Tuple[int, int, int], Tuple[LaneEnd | None, LaneEnd | None]]
+
+
+def _site_road_ends(site: DivergenceSite) -> List[Tuple[int, str]]:
+    """The ``(road_id, "start" | "end")`` road ends that meet at a site."""
+    source_end = "end" if site.is_divergence else "start"
+    candidate_end = "start" if site.is_divergence else "end"
+    return [(site.road_id, source_end)] + [
+        (cand_id, candidate_end) for cand_id in site.candidate_road_ids
+    ]
+
+
+def _group_sites_by_node(
+    prepared: List[_PreparedSite],
+) -> List[List[_PreparedSite]]:
+    """Group sites that share a road end, in the order of their first site."""
+    parent = list(range(len(prepared)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    owner: Dict[Tuple[int, str], int] = {}
+    for index, entry in enumerate(prepared):
+        for road_end in _site_road_ends(entry.site):
+            if road_end in owner:
+                parent[find(index)] = find(owner[road_end])
+            else:
+                owner[road_end] = index
+    groups: Dict[int, List[_PreparedSite]] = {}
+    for index, entry in enumerate(prepared):
+        groups.setdefault(find(index), []).append(entry)
+    return sorted(groups.values(), key=lambda g: prepared.index(g[0]))
+
+
+def _merge_synthesis_outputs(
+    outputs: List[SynthesisOutput], starting_connecting_road_id: int
+) -> Tuple[Junction, List[Road]]:
+    """Merge the junctions synthesised for the sites of one node into one.
+
+    A lane transition two sites both describe (a lane of the forking road
+    that continues into the road that also takes another road's lanes) gets
+    one connecting road. Connecting roads are renumbered from
+    ``starting_connecting_road_id`` and connections from 0, in order.
+    """
+    junction = outputs[0].junction
+    if len(outputs) == 1:
+        return junction, list(outputs[0].connecting_roads)
+    merged = Junction(id=junction.id, name=junction.name, connections=[])
+    roads: List[Road] = []
+    seen: Set[Tuple[int, int, int, int]] = set()
+    for output in outputs:
+        connection_by_road = {c.connecting_road: c for c in output.junction.connections}
+        for road in output.connecting_roads:
+            connection = connection_by_road[road.id]
+            section = road.lanes.lane_sections[0]
+            (lane,) = {**section.left_lanes, **section.right_lanes}.values()
+            key = (
+                connection.incoming_road,
+                connection.lane_links[0].from_lane,
+                road.link.successor.element_id,
+                lane.successor.id,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            road.id = starting_connecting_road_id + len(roads)
+            connection.connecting_road = road.id
+            connection.id = len(merged.connections)
+            merged.connections.append(connection)
+            roads.append(road)
+    return merged, roads
+
+
+def _patch_site_links(
+    site: DivergenceSite, roads_by_id: Dict[int, Road], junction_id: int
+) -> None:
+    """Link the site's source road and candidates to its junction.
+
+    The candidates are patched on the mirror side so both sides agree on
+    the junction link (#291 review). Without this the candidates retain
+    their direct road->road links from construct_from_lanelet_map and the
+    topology becomes inconsistent.
+    """
+    source_road = roads_by_id[site.road_id]
+    for road, is_source in [(source_road, True)] + [
+        (roads_by_id[c], False) for c in site.candidate_road_ids if c in roads_by_id
+    ]:
+        # The source road's divergence end is its end; a candidate's is
+        # its start (and the mirror image for a merge).
+        if site.is_divergence == is_source:
+            road.add_successor(
+                element_id=junction_id,
+                element_type=ElementType.JUNCTION,
+                contact_point=None,
+            )
+        else:
+            road.add_predecessor(
+                element_id=junction_id,
+                element_type=ElementType.JUNCTION,
+                contact_point=None,
+            )
+
+
 def apply_divergence_synthesis(
     sites: List[DivergenceSite],
     roads_by_id: Dict[int, Road],
@@ -814,6 +928,7 @@ def apply_divergence_synthesis(
 
     out_junctions: List[Junction] = []
     out_connecting_roads: List[Road] = []
+    prepared: List[_PreparedSite] = []
 
     for site in sites:
         source_road = roads_by_id.get(site.road_id)
@@ -947,58 +1062,51 @@ def apply_divergence_synthesis(
             if endpoint_with_heading is not None:
                 fallback_heading = endpoint_with_heading[2]
 
-        synthesis = synthesise_junction_for_site(
-            site=site,
-            inputs=gate_inputs,
-            starting_connecting_road_id=next_road_id,
-            junction_id=next_junction_id,
-            traffic_rule=traffic_rule,
-            min_segment_length=min_segment_length,
-            fallback_heading=fallback_heading,
-            lane_width=DEFAULT_CONFIG.geometry.divergence_default_lane_width,
-            lane_pair_endpoints=lane_pair_endpoints,
-            lane_pair_ends=lane_pair_ends,
+        prepared.append(
+            _PreparedSite(
+                site=site,
+                inputs=gate_inputs,
+                fallback_heading=fallback_heading,
+                lane_pair_endpoints=lane_pair_endpoints,
+                lane_pair_ends=lane_pair_ends,
+            )
         )
 
-        out_junctions.append(synthesis.junction)
-        out_connecting_roads.extend(synthesis.connecting_roads)
-        next_road_id += len(synthesis.connecting_roads)
+    # Sites that share a road end describe one node of the road network --
+    # e.g. a road whose lane forks into two roads, one of which also takes
+    # the lanes of a second road: a divergence and a merge at the same
+    # place. Each node gets one junction; a junction per site would link
+    # the shared road to two junctions at one end, of which it can name
+    # only the one written last.
+    for group in _group_sites_by_node(prepared):
+        outputs: List[SynthesisOutput] = []
+        group_next_road_id = next_road_id
+        for entry in group:
+            output = synthesise_junction_for_site(
+                site=entry.site,
+                inputs=entry.inputs,
+                starting_connecting_road_id=group_next_road_id,
+                junction_id=next_junction_id,
+                traffic_rule=traffic_rule,
+                min_segment_length=min_segment_length,
+                fallback_heading=entry.fallback_heading,
+                lane_width=DEFAULT_CONFIG.geometry.divergence_default_lane_width,
+                lane_pair_endpoints=entry.lane_pair_endpoints,
+                lane_pair_ends=entry.lane_pair_ends,
+            )
+            group_next_road_id += len(output.connecting_roads)
+            outputs.append(output)
+        junction, connecting_roads = _merge_synthesis_outputs(
+            outputs, starting_connecting_road_id=next_road_id
+        )
+
+        out_junctions.append(junction)
+        out_connecting_roads.extend(connecting_roads)
+        next_road_id += len(connecting_roads)
         next_junction_id += 1
 
-        side, _src, jid = synthesis.deferred_link_patch
-        if side == "successor":
-            source_road.add_successor(
-                element_id=jid,
-                element_type=ElementType.JUNCTION,
-                contact_point=None,
-            )
-        else:
-            source_road.add_predecessor(
-                element_id=jid,
-                element_type=ElementType.JUNCTION,
-                contact_point=None,
-            )
-
-        # Mirror-side patch on each candidate so both sides agree on the
-        # junction link (#291 review). Without this the candidates retain
-        # their direct road->road links from construct_from_lanelet_map and
-        # the topology becomes inconsistent.
-        for cand_id in site.candidate_road_ids:
-            cand_road = roads_by_id.get(cand_id)
-            if cand_road is None:
-                continue
-            if site.is_divergence:
-                cand_road.add_predecessor(
-                    element_id=jid,
-                    element_type=ElementType.JUNCTION,
-                    contact_point=None,
-                )
-            else:
-                cand_road.add_successor(
-                    element_id=jid,
-                    element_type=ElementType.JUNCTION,
-                    contact_point=None,
-                )
+        for entry in group:
+            _patch_site_links(entry.site, roads_by_id, junction.id)
 
     return DivergenceSynthesisResult(
         junctions=out_junctions, connecting_roads=out_connecting_roads

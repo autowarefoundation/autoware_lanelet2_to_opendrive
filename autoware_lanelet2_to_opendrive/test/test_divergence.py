@@ -635,7 +635,6 @@ def test_sanity_gate_fails_on_lane_anchor_distance():
     assert "187" in reason
 
 
-@pytest.mark.xfail(strict=True, reason="one junction per site")
 def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
     monkeypatch,
 ):
@@ -681,7 +680,7 @@ def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
     junction = result.junctions[0]
     # Road 33's lane into road 34 is one lane transition, described by both
     # sites: it gets one connecting road.
-    transitions = sorted(
+    transitions = {
         (
             road.link.predecessor.element_id,
             road.lanes.lane_sections[0].right_lanes[-1].predecessor.id,
@@ -689,13 +688,14 @@ def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
             road.lanes.lane_sections[0].right_lanes[-1].successor.id,
         )
         for road in result.connecting_roads
-    )
-    assert transitions == [
+    }
+    assert len(transitions) == len(result.connecting_roads)
+    assert transitions == {
         (32, -1, 34, -2),
         (32, -2, 34, -3),
         (33, -1, 34, -1),
         (33, -1, 35, -1),
-    ]
+    }
     assert [road.id for road in result.connecting_roads] == [200, 201, 202, 203]
     assert sorted(c.connecting_road for c in junction.connections) == [
         200,
