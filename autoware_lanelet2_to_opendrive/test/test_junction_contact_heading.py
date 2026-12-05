@@ -340,10 +340,12 @@ def test_gap_matches_the_closed_form(connector_map):
 def _is_synthetic_stub(road_elem) -> bool:
     """True for a connector emitted by ``_make_zero_length_connecting_road``.
 
-    Those connectors bridge two anchors that are meant to coincide and take
-    their heading from the vector between them, which at that scale is
-    numerical noise.  They are a separate defect on a separate code path,
-    and the reference-line pinning this module tests never reaches them.
+    Those connectors bridge two anchors that are meant to coincide.  Where
+    the lanes' tangents are known they leave along the incoming one, and
+    only those whose anchors are closer than the minimum segment length are
+    still straight; the rest are Hermite curves pinned to both tangents and
+    fall in this test's scope.  The reference-line pinning this module
+    tests never reaches them.
 
     They are recognised by what they *are* in the emitted file -- a single
     ``paramPoly3`` segment with ``v(p) = 0``, i.e. a straight line -- rather

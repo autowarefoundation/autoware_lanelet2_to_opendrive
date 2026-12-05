@@ -550,7 +550,6 @@ def _posed_road_stub(road_id, pose, widths, *, at_start, length=20.0):
     return r
 
 
-@pytest.mark.xfail(strict=True, reason="connector heads along anchor noise")
 def test_divergence_connectors_meet_their_lanes_edge_to_edge(monkeypatch):
     """A synthetic connector leaves along its lanes' tangent, at their widths.
 

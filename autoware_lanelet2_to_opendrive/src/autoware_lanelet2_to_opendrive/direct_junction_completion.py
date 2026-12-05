@@ -27,6 +27,7 @@ import lanelet2
 
 from autoware_lanelet2_to_opendrive.divergence import (
     _lane_anchor_xyz,
+    _lane_end,
     _make_zero_length_connecting_road,
 )
 from autoware_lanelet2_to_opendrive.opendrive.enums import (
@@ -168,6 +169,23 @@ def complete_direct_junction_lanelinks(
                 if out_road is None:
                     continue
 
+                # Lane ends, where known, also fix the connector's tangents
+                # and widths, so its lane meets both lanes edge to edge.
+                start_lane = _lane_end(
+                    in_road, lane_id, at_start=False, traffic_rule=traffic_rule
+                )
+                end_lane = _lane_end(
+                    out_road, out_lane, at_start=True, traffic_rule=traffic_rule
+                )
+                lane_geometry: Dict[str, float] = {}
+                if start_lane is not None and end_lane is not None:
+                    lane_geometry = {
+                        "start_heading": start_lane.heading,
+                        "end_heading": end_lane.heading,
+                        "lane_width": start_lane.width,
+                        "end_lane_width": end_lane.width,
+                    }
+
                 start_xyz = _lane_anchor_xyz(
                     in_road, lane_id, at_start=False, traffic_rule=traffic_rule
                 )
@@ -210,6 +228,7 @@ def complete_direct_junction_lanelinks(
                     from_lane=lane_id,
                     to_lane=out_lane,
                     fallback_heading=fallback_heading,
+                    **lane_geometry,
                 )
                 new_roads.append(new_road)
 
