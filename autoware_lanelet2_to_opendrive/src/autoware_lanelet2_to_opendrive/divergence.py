@@ -144,12 +144,28 @@ class SanityGateInputs:
             successor (or predecessor) lanelet of the source road resolves
             to. Must be a subset of ``set(candidate_road_ids)`` for the
             "group exhaustiveness" check to pass.
+        lane_pair_endpoints: optional ``(src_lane, cand_road, cand_lane) ->
+            (start_xyz, end_xyz)`` lane-anchor endpoints of each lane pair
+            (see :func:`_lane_anchor_xyz`). Where a candidate has an anchored
+            pair, endpoint coincidence is checked on the lane anchors
+            instead of the reference lines: roads that meet lane to lane
+            need not share a reference line, e.g. a one-lane road whose
+            lane continues as lane 2 of a wider road.
     """
 
     endpoint_road: Tuple[float, float, float]
     endpoints_candidates: Dict[int, Tuple[float, float, float]]
     lane_pairs: List[Tuple[int, int, int]]
     all_successor_lanelet_road_ids: Set[int]
+    lane_pair_endpoints: Optional[LanePairEndpoints] = None
+
+
+#: ``(src_lane, cand_road, cand_lane) -> (start_xyz, end_xyz)`` of a site's
+#: lane pairs, either end ``None`` where the road lacks the lane metadata.
+LanePairEndpoints = Dict[
+    Tuple[int, int, int],
+    Tuple[Optional[Tuple[float, float, float]], Optional[Tuple[float, float, float]]],
+]
 
 
 def _distance(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
@@ -169,8 +185,23 @@ def sanity_gate_passes(
     """
     candidate_set = set(site.candidate_road_ids)
 
-    # 1. Endpoint coincidence.
+    # 1. Endpoint coincidence -- of the lanes that meet where their anchors
+    #    are known, else of the reference lines.
+    anchored: Dict[int, List[float]] = {}
+    for (_src_lane, cand_id, _cand_lane), (start, end) in (
+        inputs.lane_pair_endpoints or {}
+    ).items():
+        if start is not None and end is not None:
+            anchored.setdefault(cand_id, []).append(_distance(start, end))
     for cand_id in site.candidate_road_ids:
+        if cand_id in anchored:
+            if max(anchored[cand_id]) > endpoint_tolerance:
+                return (
+                    False,
+                    f"lane endpoint distance for candidate {cand_id} exceeds "
+                    f"{endpoint_tolerance:.3f} m",
+                )
+            continue
         cand_endpoint = inputs.endpoints_candidates.get(cand_id)
         if cand_endpoint is None:
             return False, f"missing endpoint for candidate road {cand_id}"
@@ -821,48 +852,6 @@ def apply_divergence_synthesis(
             site, roads_by_id, lanelet_map, routing_graph, lanelet_to_road
         )
 
-        gate_inputs = SanityGateInputs(
-            endpoint_road=endpoint_road,
-            endpoints_candidates=endpoints_candidates,
-            lane_pairs=lane_pairs,
-            all_successor_lanelet_road_ids=neighbour_road_ids,
-        )
-        ok, reason = sanity_gate_passes(site, gate_inputs, endpoint_tolerance)
-        if not ok:
-            log.warning(
-                "divergence: sanity gate failed for road %d (%s side): %s; "
-                "falling back to first-candidate link",
-                site.road_id,
-                site.side.value,
-                reason,
-            )
-            first_candidate = site.candidate_road_ids[0]
-            if site.is_divergence:
-                source_road.add_successor(
-                    element_id=first_candidate,
-                    element_type=ElementType.ROAD,
-                    contact_point=ContactPoint.START,
-                )
-            else:
-                source_road.add_predecessor(
-                    element_id=first_candidate,
-                    element_type=ElementType.ROAD,
-                    contact_point=ContactPoint.END,
-                )
-            continue
-
-        # Source road tangent at the divergence/merge endpoint becomes the
-        # heading fallback when start_xyz and end_xyz coincide (#291 review).
-        source_plan_view = getattr(source_road, "plan_view", None)
-        fallback_heading = 0.0
-        if source_plan_view is not None:
-            endpoint_with_heading = _evaluate_planview_endpoint_with_heading(
-                source_plan_view,
-                at_start=not site.is_divergence,
-            )
-            if endpoint_with_heading is not None:
-                fallback_heading = endpoint_with_heading[2]
-
         # Per-pair lane-aware anchor endpoints. For divergence the source
         # side uses ``Road.evaluate_lane_anchor_xyz(lane_index, at_start=
         # False)`` so each connector terminates on the lane edge of the
@@ -873,13 +862,7 @@ def apply_divergence_synthesis(
         # lanes, plan_view), we fall back to the road's reference
         # endpoint by leaving the entry as ``None`` — the synthesiser
         # then uses ``inputs.endpoint_road`` / ``endpoints_candidates``.
-        lane_pair_endpoints: Dict[
-            Tuple[int, int, int],
-            Tuple[
-                Tuple[float, float, float] | None,
-                Tuple[float, float, float] | None,
-            ],
-        ] = {}
+        lane_pair_endpoints: LanePairEndpoints = {}
         lane_pair_ends: Dict[
             Tuple[int, int, int], Tuple[LaneEnd | None, LaneEnd | None]
         ] = {}
@@ -920,6 +903,49 @@ def apply_divergence_synthesis(
             lane_pair_ends[(src_lane, cand_road_id, cand_lane)] = (
                 (src_end, cand_end) if site.is_divergence else (cand_end, src_end)
             )
+
+        gate_inputs = SanityGateInputs(
+            endpoint_road=endpoint_road,
+            endpoints_candidates=endpoints_candidates,
+            lane_pairs=lane_pairs,
+            all_successor_lanelet_road_ids=neighbour_road_ids,
+            lane_pair_endpoints=lane_pair_endpoints,
+        )
+        ok, reason = sanity_gate_passes(site, gate_inputs, endpoint_tolerance)
+        if not ok:
+            log.warning(
+                "divergence: sanity gate failed for road %d (%s side): %s; "
+                "falling back to first-candidate link",
+                site.road_id,
+                site.side.value,
+                reason,
+            )
+            first_candidate = site.candidate_road_ids[0]
+            if site.is_divergence:
+                source_road.add_successor(
+                    element_id=first_candidate,
+                    element_type=ElementType.ROAD,
+                    contact_point=ContactPoint.START,
+                )
+            else:
+                source_road.add_predecessor(
+                    element_id=first_candidate,
+                    element_type=ElementType.ROAD,
+                    contact_point=ContactPoint.END,
+                )
+            continue
+
+        # Source road tangent at the divergence/merge endpoint becomes the
+        # heading fallback when start_xyz and end_xyz coincide (#291 review).
+        source_plan_view = getattr(source_road, "plan_view", None)
+        fallback_heading = 0.0
+        if source_plan_view is not None:
+            endpoint_with_heading = _evaluate_planview_endpoint_with_heading(
+                source_plan_view,
+                at_start=not site.is_divergence,
+            )
+            if endpoint_with_heading is not None:
+                fallback_heading = endpoint_with_heading[2]
 
         synthesis = synthesise_junction_for_site(
             site=site,

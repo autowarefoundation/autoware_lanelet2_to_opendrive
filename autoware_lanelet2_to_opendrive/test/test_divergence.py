@@ -458,7 +458,6 @@ def _anchored_road_stub(road_id, anchors, start_xyz, end_xyz):
     return r
 
 
-@pytest.mark.xfail(strict=True, reason="merge gate compares reference lines")
 def test_apply_divergence_synthesis_gates_on_lane_anchors_not_reference_lines(
     monkeypatch,
 ):
@@ -613,3 +612,24 @@ def test_divergence_connectors_meet_their_lanes_edge_to_edge(monkeypatch):
         assert width.a + width.b * connector.length == pytest.approx(
             out_width, abs=1e-9
         )
+
+
+def test_sanity_gate_fails_on_lane_anchor_distance():
+    """Lane anchors further apart than the tolerance fail the gate."""
+    inputs = SanityGateInputs(
+        endpoint_road=(0.0, 0.0, 0.0),
+        endpoints_candidates={186: (0.0, 0.0, 0.0), 187: (0.0, 0.0, 0.0)},
+        lane_pairs=[(-1, 186, -1), (-2, 187, -1)],
+        all_successor_lanelet_road_ids={186, 187},
+        lane_pair_endpoints={
+            (-1, 186, -1): ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            (-2, 187, -1): ((0.0, -3.0, 0.0), (0.0, -2.0, 0.0)),
+        },
+    )
+    site = DivergenceSite(
+        road_id=185, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[186, 187]
+    )
+
+    ok, reason = sanity_gate_passes(site, inputs, endpoint_tolerance=0.5)
+    assert ok is False
+    assert "187" in reason
