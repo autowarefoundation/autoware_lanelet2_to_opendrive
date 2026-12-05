@@ -1,9 +1,11 @@
 """Tests for divergence/merge synthesis (issue #291)."""
 
 import inspect
+import math
 from unittest.mock import MagicMock
 
 import pytest
+
 
 from autoware_lanelet2_to_opendrive.config import DEFAULT_CONFIG
 from autoware_lanelet2_to_opendrive.divergence import (
@@ -20,10 +22,16 @@ from autoware_lanelet2_to_opendrive.divergence import (
 from autoware_lanelet2_to_opendrive.opendrive.enums import (
     ContactPoint,
     ElementType,
+    LaneType,
     TrafficRule,
 )
+from autoware_lanelet2_to_opendrive.opendrive.lane import Lane
+from autoware_lanelet2_to_opendrive.opendrive.lane_elements import LaneWidth
+from autoware_lanelet2_to_opendrive.opendrive.lane_section import LaneSection
+from autoware_lanelet2_to_opendrive.opendrive.lane_sections import Lanes
 from autoware_lanelet2_to_opendrive.opendrive.road import (
     Road,
+    _evaluate_planview_endpoint_with_heading,
     _resolve_candidate_road_ids,
 )
 
@@ -515,3 +523,94 @@ def test_apply_divergence_synthesis_gates_on_lane_anchors_not_reference_lines(
         assert kwargs["element_type"] == ElementType.JUNCTION
     kwargs = roads_by_id[42].add_predecessor.call_args.kwargs
     assert kwargs["element_type"] == ElementType.JUNCTION
+
+
+def _lane_section_stub(widths):
+    """A lane section whose right lanes ``-1, -2, ...`` have constant ``widths``."""
+    section = LaneSection(s_offset=0.0)
+    for index, width in enumerate(widths):
+        lane = Lane(lane_id=-(index + 1), lane_type=LaneType.DRIVING)
+        lane.widths.append(LaneWidth(s_offset=0.0, a=width))
+        section.right_lanes[lane.lane_id] = lane
+    return section
+
+
+def _posed_road_stub(road_id, pose, widths, *, at_start, length=20.0):
+    """A one-ended road stub: its lanes' anchor ``pose`` = ``(x, y, z, heading)``.
+
+    Every lane gets the same anchor; the tests use lane -1 only.
+    """
+    xyz = pose[:3]
+    r = _build_road_stub(road_id, end_xyz=xyz, start_xyz=xyz)
+    r.sorted_lanelet_ids = list(range(len(widths)))
+    r.evaluate_lane_anchor_xyz = lambda sorted_index, at_start: xyz
+    r.evaluate_lane_anchor_pose = lambda sorted_index, at_start: pose
+    r.lanes = Lanes(lane_sections=[_lane_section_stub(widths)])
+    r.length = length
+    return r
+
+
+@pytest.mark.xfail(strict=True, reason="connector heads along anchor noise")
+def test_divergence_connectors_meet_their_lanes_edge_to_edge(monkeypatch):
+    """A synthetic connector leaves along its lanes' tangent, at their widths.
+
+    Road 1's lane forks into roads 2 and 3, whose lanes start where road 1's
+    ends, but for 12 mm of fitting noise across the road (Nishishinjuku road
+    154 into roads 26 and 152). Heading the connector along the vector
+    between the anchors turned its lane across the road, and its 3.5 m
+    default width matched neither lane, so neither lane border met.
+    """
+    heading = 0.19
+    normal = (-math.sin(heading), math.cos(heading))
+    fork = (100.0, 50.0, 2.0)
+    noisy = (fork[0] + 0.012 * normal[0], fork[1] + 0.012 * normal[1], fork[2])
+    roads_by_id = {
+        1: _posed_road_stub(1, (*fork, heading), [3.3], at_start=False),
+        2: _posed_road_stub(2, (*noisy, heading), [3.25], at_start=True),
+        3: _posed_road_stub(3, (*noisy, heading + 0.02), [3.2], at_start=True),
+    }
+    sites = [
+        DivergenceSite(
+            road_id=1, side=DivergenceSide.SUCCESSOR, candidate_road_ids=[2, 3]
+        )
+    ]
+    monkeypatch.setattr(
+        "autoware_lanelet2_to_opendrive.divergence._lane_pairs_for_site",
+        lambda *_a, **_kw: ([(-1, 2, -1), (-1, 3, -1)], {2, 3}),
+    )
+
+    result = apply_divergence_synthesis(
+        sites=sites,
+        roads_by_id=roads_by_id,
+        lanelet_map=MagicMock(),
+        routing_graph=MagicMock(),
+        lanelet_to_road=MagicMock(),
+        traffic_rule=TrafficRule.RHT,
+        starting_connecting_road_id=200,
+        starting_junction_id=2000,
+        endpoint_tolerance=0.5,
+        min_segment_length=0.01,
+    )
+
+    assert len(result.connecting_roads) == 2
+    for connector in result.connecting_roads:
+        out_road = roads_by_id[connector.link.successor.element_id]
+        out_heading = out_road.evaluate_lane_anchor_pose(0, True)[3]
+        out_width = out_road.lanes.lane_sections[0].right_lanes[-1].widths[0].a
+        (geometry,) = connector.plan_view.geometries
+        (lane,) = connector.lanes.lane_sections[0].right_lanes.values()
+        (width,) = lane.widths
+
+        # Leaves road 1 along its tangent, at its lane's width ...
+        assert geometry.hdg == pytest.approx(heading, abs=1e-9)
+        assert (geometry.x, geometry.y) == pytest.approx(fork[:2], abs=1e-9)
+        assert width.a == pytest.approx(3.3, abs=1e-9)
+        # ... and arrives on the outgoing lane along its tangent, at its width.
+        end = _evaluate_planview_endpoint_with_heading(
+            connector.plan_view, at_start=False
+        )
+        assert end[:2] == pytest.approx(noisy[:2], abs=1e-6)
+        assert end[2] == pytest.approx(out_heading, abs=1e-6)
+        assert width.a + width.b * connector.length == pytest.approx(
+            out_width, abs=1e-9
+        )
