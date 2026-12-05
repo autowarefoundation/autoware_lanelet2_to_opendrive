@@ -872,7 +872,7 @@ def test_latlon_to_proj_string_basic():
     proj_string = latlon_to_proj_string(35.6895, 139.6917)
 
     assert proj_string == (
-        "+proj=tmerc +lat_0=0 +lon_0=141 +k_0=0.9996 "
+        "+proj=tmerc +lat_0=0 +lon_0=141 +k=0.9996 "
         "+x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs"
     )
 
@@ -883,7 +883,7 @@ def test_latlon_to_proj_string_southern_hemisphere():
     proj_string = latlon_to_proj_string(-33.8688, 151.2093)
 
     assert proj_string == (
-        "+proj=tmerc +lat_0=0 +lon_0=153 +k_0=0.9996 "
+        "+proj=tmerc +lat_0=0 +lon_0=153 +k=0.9996 "
         "+x_0=200000.0 +y_0=3800000.0 +datum=WGS84 +units=m +no_defs"
     )
 

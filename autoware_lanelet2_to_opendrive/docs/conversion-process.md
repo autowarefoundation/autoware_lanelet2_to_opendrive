@@ -182,7 +182,12 @@ as an explicit Transverse Mercator with the standard UTM scale factor and
 central meridian, and a false easting/northing shifted by the grid square's
 south-west corner:
 
-Format: `+proj=tmerc +lat_0=0 +lon_0=CM +k_0=0.9996 +x_0=X0 +y_0=Y0 +datum=WGS84 +units=m +no_defs`
+Format: `+proj=tmerc +lat_0=0 +lon_0=CM +k=0.9996 +x_0=X0 +y_0=Y0 +datum=WGS84 +units=m +no_defs`
+
+The scale factor is written as `+k`, not `+k_0`: PROJ reads both, but
+LibCarla's geoReference parser reads only `+k` and takes a scale factor of 1
+without it, which puts CARLA's geolocation 1.6 km off on a Tokyo map. Releases
+up to 2.63 wrote `+k_0`; the converter still reads that spelling.
 
 where `CM` is the UTM zone's central meridian and `X0`/`Y0` place the grid
 square's south-west corner at the projection origin. `latlon_to_proj_string()`

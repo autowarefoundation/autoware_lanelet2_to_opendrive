@@ -151,10 +151,12 @@ class TestFrameFromGeoReference:
             # Pre-#27 MGRS+offset string: lat_0/lon_0 is the real origin.
             "+proj=utm +zone=54 +lat_0=35.68 +lon_0=139.69 "
             "+datum=WGS84 +units=m +no_defs",
-            # TransverseMercator (#24): lat_0/lon_0 is the real origin.
+            # TransverseMercator (#24): lat_0/lon_0 is the real origin, as
+            # 2.63 and earlier spelled it (+k_0).
             "+proj=tmerc +lat_0=35.68 +lon_0=139.69 +k_0=0.9999 "
             "+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs",
-            # Pre-#27 TransverseMercator spelling (+k instead of +k_0).
+            # TransverseMercator as it is written now (+k, which LibCarla
+            # reads), and before #27.
             "+proj=tmerc +lat_0=35.68 +lon_0=139.69 +k=0.9996 "
             "+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs",
         ],

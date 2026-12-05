@@ -115,7 +115,7 @@ def parse_mgrs_frame_proj_string(proj_string: str) -> MgrsFrame | None:
     """Recover the frame origin from an MGRS-grid-relative geoReference.
 
     Recognises only the form emitted by :func:`_build_mgrs_frame_proj_string`
-    (``+proj=tmerc +lat_0=0 +lon_0=<UTM central meridian> +k_0=0.9996`` with
+    (``+proj=tmerc +lat_0=0 +lon_0=<UTM central meridian> +k=0.9996`` with
     a non-zero ``+x_0``/``+y_0``). Its ``+lat_0``/``+lon_0`` are *not* the
     map origin; the origin is the inverse projection of output ``(0, 0)``,
     which for this form is simply the standard UTM point
@@ -209,9 +209,11 @@ def _build_mgrs_frame_proj_string(
     # fractional offsets from issue #550.
     x_0 = round(utm.false_easting - grid_easting, 6)
     y_0 = round(false_northing - grid_northing, 6)
+    # +k, not +k_0: PROJ reads both, LibCarla's geoReference parser only +k
+    # (it takes a scale factor of 1 without it, 1.6 km off on a Tokyo map).
     return (
         f"+proj=tmerc +lat_0=0 +lon_0={_utm_central_meridian(zone)} "
-        f"+k_0={utm.scale_factor} +x_0={x_0} +y_0={y_0} "
+        f"+k={utm.scale_factor} +x_0={x_0} +y_0={y_0} "
         f"+datum=WGS84 +units=m +no_defs"
     )
 
@@ -377,7 +379,7 @@ def mgrs_to_proj_string(mgrs_grid: str) -> str:
 
     Example:
         >>> mgrs_to_proj_string("54SUE")
-        '+proj=tmerc +lat_0=0 +lon_0=141 +k_0=0.9996 +x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs'
+        '+proj=tmerc +lat_0=0 +lon_0=141 +k=0.9996 +x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs'
     """
     try:
         zone, hemisphere, grid_easting, grid_northing = _mgrs_grid_square_utm(mgrs_grid)
@@ -470,10 +472,11 @@ def latlon_to_tmerc_proj_string(lat_0: float, lon_0: float, scale_factor: float)
 
     Example:
         >>> latlon_to_tmerc_proj_string(35.61739731, 139.7797546, 0.9996)
-        '+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k_0=0.9996 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs'
+        '+proj=tmerc +lat_0=35.61739731 +lon_0=139.7797546 +k=0.9996 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs'
     """
+    # +k, not +k_0: PROJ reads both, LibCarla's geoReference parser only +k.
     return (
-        f"+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k_0={scale_factor} "
+        f"+proj=tmerc +lat_0={lat_0} +lon_0={lon_0} +k={scale_factor} "
         f"+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
     )
 
@@ -500,7 +503,7 @@ def latlon_to_proj_string(lat: float, lon: float) -> str:
 
     Example:
         >>> latlon_to_proj_string(35.6895, 139.6917)
-        '+proj=tmerc +lat_0=0 +lon_0=141 +k_0=0.9996 +x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs'
+        '+proj=tmerc +lat_0=0 +lon_0=141 +k=0.9996 +x_0=200000.0 +y_0=-3900000.0 +datum=WGS84 +units=m +no_defs'
     """
     m = mgrs.MGRS()
     mgrs_code = m.toMGRS(lat, lon)
