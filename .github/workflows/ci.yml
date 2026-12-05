@@ -24,7 +24,6 @@ jobs:
       uses: ./.github/actions/setup-env
       with:
         python-version: ${{ matrix.python-version }}
-        install-system-deps: "true"
         install-dev-deps: "true"
         run-precommit: "false"
         carla-extra: ${{ matrix.carla-extra }}
@@ -43,7 +42,6 @@ jobs:
     - name: Setup environment
       uses: ./.github/actions/setup-env
       with:
-        install-system-deps: "true"
         install-dev-deps: "true"
         run-precommit: "true"
         precommit-continue-on-error: "false"
@@ -69,7 +67,6 @@ jobs:
       - name: Setup environment
         uses: ./.github/actions/setup-env
         with:
-          install-system-deps: "true"
           install-dev-deps: "true"
           run-precommit: "false"
           carla-extra: "carla"
@@ -99,7 +96,6 @@ jobs:
     - name: Setup environment
       uses: ./.github/actions/setup-env
       with:
-        install-system-deps: "true"
         install-dev-deps: "true"
         run-precommit: "false"
         carla-extra: "carla"
@@ -142,7 +138,6 @@ jobs:
     - name: Setup environment
       uses: ./.github/actions/setup-env
       with:
-        install-system-deps: "true"
         install-dev-deps: "true"
         run-precommit: "false"
         carla-extra: "carla"
@@ -206,7 +201,6 @@ jobs:
     - name: Setup environment
       uses: ./.github/actions/setup-env
       with:
-        install-system-deps: "true"
         install-dev-deps: "true"
         run-precommit: "false"
         carla-extra: "carla"

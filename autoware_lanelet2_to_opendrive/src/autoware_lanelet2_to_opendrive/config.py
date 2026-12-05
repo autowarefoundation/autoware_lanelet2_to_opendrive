@@ -297,12 +297,19 @@ class ProjectionConstants:
             factor (k0) used when a TransverseMercator
             ``map_projector_info.yaml`` omits ``scale_factor``. Matches
             Autoware's projector, which uses
-            ``GeographicLib::TransverseMercator::UTM()`` (k0 = 0.9996), and
-            the default of the pinned lanelet2 ``TransverseMercatorProjector``
-            binding. Dimensionless.
+            ``GeographicLib::TransverseMercator::UTM()`` (k0 = 0.9996).
+            Dimensionless.
+        transverse_mercator_binding_scale_factor: Central-meridian scale
+            factor (k0) that the ``TransverseMercatorProjector`` binding of
+            simple-lanelet2 hardcodes: like upstream Autoware's binding, it
+            only exposes the one-argument constructor. Any other scale factor
+            is applied on top of it by
+            :class:`~.projection_resolver.ScaledTransverseMercatorProjector`.
+            Dimensionless.
     """
 
     transverse_mercator_default_scale_factor: float = 0.9996
+    transverse_mercator_binding_scale_factor: float = 0.9996
 
 
 @dataclass(frozen=True)

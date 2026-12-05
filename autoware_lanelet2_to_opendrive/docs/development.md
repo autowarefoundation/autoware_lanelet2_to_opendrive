@@ -157,16 +157,20 @@ uv run python -m autoware_lanelet2_to_opendrive.main \
 - All new docs, comments, and PR descriptions must be in English (the
   project's [Language Policy](https://github.com/tier4/autoware_lanelet2_to_opendrive/blob/master/CLAUDE.md#language-policy)).
 
-## Local Test Verification (Container-Based)
+## Local Test Verification
 
-!!! warning "Run dynamic checks inside the container"
-    The runtime dependency `lanelet2-python-api-for-autoware` is built
-    from source against the system Boost. Hosts whose Boost ABI does not
-    match (e.g. Ubuntu 24.04 with Boost 1.83) will fail the wheel build
-    with `RuntimeError: Command failed: make -jN`. The Docker image
-    pins Ubuntu 22.04 with Boost 1.74, matching CI exactly.
+Every dependency installs from a prebuilt wheel (the Lanelet2 Python API
+comes from `simple-lanelet2`), so the suite runs directly on the host:
 
-The repository ships a multi-stage `Dockerfile` and `docker-compose.yml`
+```bash
+uv sync --dev
+# Full pytest suite (matches CI's `test` job)
+uv run pytest -n auto -o addopts=
+# Pre-commit on all files (matches CI's `lint-and-format` job)
+uv run pre-commit run --all-files
+```
+
+The repository also ships a multi-stage `Dockerfile` and `docker-compose.yml`
 with profiles that mirror each CI job:
 
 ```bash
@@ -189,8 +193,7 @@ docker compose --profile dev run --rm dev
 docker compose --profile convert run --rm convert input_map_path=/io/map.osm
 ```
 
-The static checks listed below do **not** import the package and can be
-run directly on the host without Docker:
+The static checks below are the fastest signal:
 
 ```bash
 uv run ruff check .
@@ -200,16 +203,11 @@ uv run mypy --ignore-missing-imports \
     autoware_lanelet2_to_opendrive/test
 ```
 
-If you need to run unit tests without Docker (e.g. for a single test
-file) and your host happens to have a compatible Boost, you can fall
-back to:
+While iterating, run a single test file:
 
 ```bash
 uv run pytest autoware_lanelet2_to_opendrive/test/<file>.py
 ```
-
-— but if the build fails with the `make -jN` error, defer to the
-container or to CI.
 
 ## Contributing
 
@@ -373,8 +371,9 @@ through the standard GitHub release workflow associated with each tag.
   — source format library
 - [Autoware](https://github.com/autowarefoundation/autoware) — target
   platform
-- [tier4/lanelet2_python_api_for_autoware](https://github.com/tier4/lanelet2_python_api_for_autoware)
-  — Lanelet2 Python wrapper used at runtime
+- [simple-lanelet2](https://pypi.org/project/simple-lanelet2/)
+  — Lanelet2 Python API (`lanelet2`, `autoware_lanelet2_extension_python`)
+  used at runtime
 - [CARLA](https://carla.org/) — primary OpenDRIVE consumer
 
 ### Standards and specifications

@@ -1,22 +1,24 @@
 # Installation
 
 This guide explains how to install the `autoware-lanelet2-to-opendrive` package
-either directly on a host or inside the project's pinned Docker image.
+either directly on a host or inside the project's Docker image.
 
 ## System Requirements
 
 ### Operating System
 
-The package targets **Ubuntu 22.04** (the Docker image's base) for binary
-compatibility with the prebuilt `lanelet2-python-api-for-autoware` wheel.
-Other Linux distributions may work if their system Boost matches, but only
-22.04 is exercised in CI.
+Linux on x86_64 or aarch64. Every dependency installs from a prebuilt wheel:
+the Lanelet2 Python API (`lanelet2` and `autoware_lanelet2_extension_python`)
+comes from [`simple-lanelet2`](https://pypi.org/project/simple-lanelet2/), a
+manylinux wheel, so no system Boost, apt packages or C++ toolchain are needed.
+CI runs on Ubuntu 22.04.
 
 ### Python Version
 
 - **Python 3.10** (exactly 3.10, not 3.11+) — pinned by `requires-python = ">=3.10,<3.11"`
-  in `pyproject.toml`. The pin exists because `lanelet2-python-api-for-autoware`
-  ships a CPython-3.10 ABI-tagged wheel.
+  in `pyproject.toml`, the only version the lock file resolves and CI tests.
+  `simple-lanelet2` itself is an abi3 wheel for Python 3.9+, so the pin no
+  longer comes from the Lanelet2 bindings.
 
 ### Package Manager
 
@@ -33,31 +35,7 @@ For other installation methods, see the
 
 ## Installing the Package
 
-### Recommended: Use Docker (matches CI exactly)
-
-The runtime dependency `lanelet2-python-api-for-autoware` is built from source
-against the system `libboost-python`. On hosts whose Boost ABI does not match
-(e.g. Ubuntu 24.04 with Boost 1.83), `uv sync` fails during the wheel build
-with a `RuntimeError: Command failed: make -j…`. The repository ships a
-multi-stage `Dockerfile` and `docker-compose.yml` that pin Ubuntu 22.04 with
-Boost 1.74 — the same environment used in CI.
-
-```bash
-# Open an interactive shell with the workspace bind-mounted.
-docker compose --profile dev run --rm dev
-
-# Run the slim convert image directly (uses the `convert` console script).
-docker compose --profile convert run --rm convert input_map_path=/io/map.osm
-```
-
-See the [docker docs in the repo root](https://github.com/tier4/autoware_lanelet2_to_opendrive/blob/master/docs/docker.md)
-for the full reference of profiles (`dev`, `test`, `lint`, `qc`, `carla`,
-`convert`).
-
-### From Source (host install, Boost-compatible distros only)
-
-If your host has a compatible Boost (Ubuntu 22.04 or earlier), you can install
-from source:
+### From Source (host install)
 
 ```bash
 git clone https://github.com/tier4/autoware_lanelet2_to_opendrive.git
@@ -78,6 +56,24 @@ uv run analyze output.xodr input.osm
 uv run qc-validate output.xodr
 uv run carla-import-test output.xodr --map-name my_map
 ```
+
+### Docker
+
+The repository also ships a multi-stage `Dockerfile` and `docker-compose.yml`
+whose profiles mirror the CI jobs, for running without installing anything on
+the host.
+
+```bash
+# Open an interactive shell with the workspace bind-mounted.
+docker compose --profile dev run --rm dev
+
+# Run the slim convert image directly (uses the `convert` console script).
+docker compose --profile convert run --rm convert input_map_path=/io/map.osm
+```
+
+See the [docker docs in the repo root](https://github.com/tier4/autoware_lanelet2_to_opendrive/blob/master/docs/docker.md)
+for the full reference of profiles (`dev`, `test`, `lint`, `qc`, `carla`,
+`convert`).
 
 ### CARLA extra (optional)
 
@@ -108,7 +104,7 @@ The runtime dependencies declared in
 [`autoware_lanelet2_to_opendrive/pyproject.toml`](https://github.com/tier4/autoware_lanelet2_to_opendrive/blob/master/autoware_lanelet2_to_opendrive/pyproject.toml)
 are:
 
-- `lanelet2-python-api-for-autoware` — Lanelet2 with Autoware regulatory-element extensions
+- `simple-lanelet2` (>=1.4.0) — the `lanelet2` and `autoware_lanelet2_extension_python` packages (Lanelet2 with Autoware regulatory-element extensions), as one prebuilt wheel
 - `scipy` (>=1.9.0) — spline fitting and numerical primitives
 - `lxml` (>=5.2.2) — OpenDRIVE XML serialization
 - `mgrs` (>=1.5.0) — MGRS ↔ lat/lon conversion
@@ -130,15 +126,11 @@ Console scripts registered in `[project.scripts]`:
 
 ## Troubleshooting
 
-### `RuntimeError: Command failed: make -jN` while building lanelet2
-
-Your host Boost is incompatible with the wheel's expectations. Use the
-Docker workflow described above.
-
 ### `SystemError` on `import lanelet2`
 
-Usually caused by a stale `lanelet2` from PyPI co-installed with
-`lanelet2-python-api-for-autoware`. Reset the venv:
+Usually caused by a stale `lanelet2` from PyPI (or from the former
+`lanelet2-python-api-for-autoware` dependency) co-installed with
+`simple-lanelet2`. Reset the venv:
 
 ```bash
 rm -rf .venv

@@ -47,6 +47,60 @@ logger = logging.getLogger(__name__)
 _MGRS = "MGRS"
 _TRANSVERSE_MERCATOR = "TransverseMercator"
 
+
+class ScaledTransverseMercatorProjector:
+    """A ``TransverseMercatorProjector`` with an explicit scale factor.
+
+    simple-lanelet2's ``TransverseMercatorProjector`` binding, like upstream
+    Autoware's, only takes an origin and hardcodes k0 =
+    ``DEFAULT_CONFIG.projection.transverse_mercator_binding_scale_factor``
+    (0.9996). In a transverse Mercator projection the scale factor is a pure
+    multiplier of the projected coordinates, so a projection with scale
+    factor ``k`` is the binding's projection with x and y multiplied by
+    ``k / k0`` (and the elevation unchanged).
+
+    The binding's projector types cannot be subclassed from Python and
+    ``lanelet2.io.load`` only accepts them, so a map is loaded with
+    :attr:`binding` and then rescaled with :meth:`rescale_map`
+    (``main.load_lanelet2_map`` does both). :meth:`forward` and
+    :meth:`reverse` apply the scale factor themselves.
+    """
+
+    def __init__(self, origin: lanelet2.io.Origin, scale_factor: float) -> None:
+        self.binding = TransverseMercatorProjector(origin)
+        self.scale_factor = scale_factor
+        self.ratio = (
+            scale_factor
+            / DEFAULT_CONFIG.projection.transverse_mercator_binding_scale_factor
+        )
+
+    def origin(self) -> lanelet2.io.Origin:
+        return self.binding.origin()
+
+    def forward(self, gps: lanelet2.core.GPSPoint) -> lanelet2.core.BasicPoint3d:
+        p = self.binding.forward(gps)
+        return lanelet2.core.BasicPoint3d(p.x * self.ratio, p.y * self.ratio, p.z)
+
+    def reverse(self, point: lanelet2.core.BasicPoint3d) -> lanelet2.core.GPSPoint:
+        return self.binding.reverse(
+            lanelet2.core.BasicPoint3d(
+                point.x / self.ratio, point.y / self.ratio, point.z
+            )
+        )
+
+    def rescale_map(self, lanelet_map: lanelet2.core.LaneletMap) -> None:
+        """Apply the scale factor to a map loaded with :attr:`binding`.
+
+        Must run right after loading, before anything reads derived
+        geometry: lanelets cache their centerline on first access.
+        """
+        if self.ratio == 1.0:
+            return
+        for point in lanelet_map.pointLayer:
+            point.x *= self.ratio
+            point.y *= self.ratio
+
+
 # Once-per-process guard for the legacy-origin-key logger.warning (the
 # DeprecationWarning is already de-duplicated per call site by the warnings
 # module's default filters).
@@ -149,9 +203,10 @@ class ResolvedProjection:
     scale_factor: Optional[float] = None
     projector_type: str = "MGRS"
 
-    def make_projector(self) -> "MGRSProjector | TransverseMercatorProjector":
+    def make_projector(self) -> "MGRSProjector | ScaledTransverseMercatorProjector":
         if self.projector_type == _TRANSVERSE_MERCATOR:
-            return TransverseMercatorProjector(self.origin, self.scale_factor)
+            assert self.scale_factor is not None
+            return ScaledTransverseMercatorProjector(self.origin, self.scale_factor)
         return MGRSProjector(self.origin)
 
     @property
@@ -335,7 +390,7 @@ def _resolve_transverse_mercator(
     (0.9996): real Autoware TransverseMercator yamls usually omit it, and
     Autoware's projector uses ``GeographicLib::TransverseMercator::UTM()``
     (k0 = 0.9996). Any positive, finite ``scale_factor`` is accepted and
-    threaded straight through to the ``TransverseMercatorProjector`` binding.
+    threaded through to :class:`ScaledTransverseMercatorProjector`.
 
     Args:
         info_path: Path to the ``map_projector_info.yaml`` file (for error
