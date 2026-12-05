@@ -18,18 +18,11 @@ junction and road 63 named road 183.
 from typing import Dict, Optional, Tuple
 
 import lxml.etree as ET
-import pytest
 
 #: ``(road_id, "start" | "end")``.
 RoadEnd = Tuple[int, str]
 #: ``(elementType, elementId, contactPoint)`` of a road link.
 LinkTarget = Tuple[str, int, Optional[str]]
-
-#: Road ends whose one-way road link is a known, separate defect: road 68's
-#: merge fails the divergence/merge sanity gate (the fitted tangents of roads
-#: 66 and 68 differ by 9 degrees, so their outer lanes end up to 1.1 m apart),
-#: so road 68 links to road 67 only and road 66 keeps its road link to it.
-KNOWN_ONE_WAY = {((66, "end"), (68, "start"))}
 
 
 def _links(root: ET._Element) -> Dict[RoadEnd, LinkTarget]:
@@ -51,7 +44,6 @@ def _junction_of(root: ET._Element) -> Dict[int, int]:
     return {int(r.get("id")): int(r.get("junction", "-1")) for r in root.iter("road")}
 
 
-@pytest.mark.xfail(strict=True, reason="direct transitions at a junction road end")
 def test_regular_road_links_are_reciprocal(nishishinjuku_xodr):
     """A regular road linked to another regular road is linked back by it."""
     root = ET.parse(str(nishishinjuku_xodr)).getroot()
@@ -67,10 +59,9 @@ def test_regular_road_links_are_reciprocal(nishishinjuku_xodr):
         if links.get((other_id, contact)) != ("road", road_id, end):
             one_way.add(((road_id, end), (other_id, contact)))
 
-    assert one_way == KNOWN_ONE_WAY, sorted(one_way - KNOWN_ONE_WAY)
+    assert sorted(one_way) == []
 
 
-@pytest.mark.xfail(strict=True, reason="direct transitions at a junction road end")
 def test_roads_a_junction_connects_link_to_it(nishishinjuku_xodr):
     """A regular road a connecting road joins links that end to its junction."""
     root = ET.parse(str(nishishinjuku_xodr)).getroot()
