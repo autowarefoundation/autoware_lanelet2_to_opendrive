@@ -107,6 +107,26 @@ class SplineConstants:
             well below a lane width, so the inserted points pin the curve to
             the polyline without adding meaningful shape of their own. Only ever adds points, so densely digitised boundaries
             are unaffected.
+        max_lane_side_curvature_width: Largest curvature towards the lanes
+            times the road's width (the distance from the reference line to
+            its far border) the reference line may have (default 0.8).
+            OpenDRIVE draws a border ``t`` away as ``reference + t * normal``,
+            which runs backwards -- folds into a hook -- where the reference
+            line bends towards it with a radius under ``t`` (curvature times
+            ``t`` over 1).  A bound the reference line follows can bend that
+            tightly while the lane does not (a kerb corner in it); the
+            reference line is smoothed there until it stays under this
+            limit, cutting that corner by decimetres.  Below 1 for a margin:
+            the fitted spline rounds the smoothed points a little tighter.
+        lane_side_curvature_max_iterations: Most smoothing passes spent on
+            keeping a reference line under ``max_lane_side_curvature_width``
+            (default 400); a line still over it after them is left as it is
+            and logged.
+        lane_side_curvature_fit_rounds: Most fits of a smoothed reference
+            line (default 4).  The fitted spline rounds the smoothed points a
+            little tighter than they bend; while it is still over
+            ``max_lane_side_curvature_width`` the points are smoothed against
+            a limit three quarters as large and fitted again.
     """
 
     speed_epsilon: float = 1e-12
@@ -129,6 +149,9 @@ class SplineConstants:
     max_heading_override_rad: float = 0.35
     max_end_edge_skew_rad: float = 0.35
     resample_spacing: float = 1.0
+    max_lane_side_curvature_width: float = 0.8
+    lane_side_curvature_max_iterations: int = 400
+    lane_side_curvature_fit_rounds: int = 4
 
 
 @dataclass(frozen=True)
