@@ -429,14 +429,13 @@ def test_pinned_junction_contacts_agree_on_heading(nishishinjuku_xodr):
     smaller guard limit or a fit that misses -- fails loudly instead of being
     skipped.
 
-    On nishishinjuku exactly one contact is declined: road 299 ends on
-    lanelet 301024, whose end cut is skewed about 41 deg off its boundaries,
-    so its reference line ends on a 139.6 deg tangent, while connector 671
-    (lanelet 301030, 2.6 m long) runs at 99.4 deg.  It appeared when
-    ``conf/map/nishishinjuku.yaml`` stopped merging those lanelets into
-    longer ones.  The 40 deg break there is a known defect outside this
-    test's scope: ``_calculate_centerline_velocity_vector`` takes a lanelet's
-    end tangent perpendicular to its end cut, which assumes a square cut.
+    On nishishinjuku no contact is declined.  One used to be: road 299 ends
+    on lanelet 301024, whose end cut is skewed about 41 deg off its
+    boundaries, and its reference line ended on a 139.6 deg tangent square to
+    that cut while connector 671 (lanelet 301030) runs at 99.4 deg.  A
+    reference line now follows its boundary past an edge every lanelet on it
+    is cut on a slant (``test_reference_line_skewed_end``), so road 299 ends
+    along lanelet 301024 and meets 671 within the guard.
     Road IDs follow the order in which the Lanelet2 bindings iterate the
     map's lanelets: with lanelet2-python-api-for-autoware these two roads
     were 300 and 644.  Connecting-road IDs also follow the number of
@@ -526,7 +525,7 @@ def test_pinned_junction_contacts_agree_on_heading(nishishinjuku_xodr):
 
     # (connecting road, incoming road, contactPoint) of every contact whose
     # heading pin the guard is expected to decline; see the docstring.
-    EXPECTED_DECLINED = {(671, 299, "start")}
+    EXPECTED_DECLINED: set[tuple[int, int, str]] = set()
     declined_keys = {(c, i, p) for c, i, p, _ in declined}
     assert declined_keys == EXPECTED_DECLINED, (
         "the set of contacts beyond the "

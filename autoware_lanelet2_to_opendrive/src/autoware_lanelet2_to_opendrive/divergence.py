@@ -270,26 +270,39 @@ def _hermite_connector_geometry(
 ) -> ParamPoly3:
     """One ``paramPoly3`` from ``start_xyz`` along ``start_heading`` to ``end_xyz``.
 
-    Anchors closer than ``min_segment_length`` give a straight segment of
-    that length along ``start_heading`` (it overshoots ``end_xyz`` by at
-    most ``min_segment_length``). Otherwise the segment is the cubic
-    Hermite curve (``pRange="normalized"``) that leaves along
-    ``start_heading`` and arrives at ``end_xyz`` along ``end_heading``, its
-    tangent magnitude the chord length; its ``length`` is its arc length.
+    The segment is the cubic Hermite curve (``pRange="normalized"``) that
+    leaves along ``start_heading`` and arrives at ``end_xyz`` along
+    ``end_heading``, its tangent magnitude the chord length; its ``length``
+    is its arc length.  Anchors closer than ``min_segment_length`` are
+    numerical noise: the curve then ends ``min_segment_length`` from
+    ``start_xyz`` along the bisector of the two headings instead (it misses
+    ``end_xyz`` by at most ``min_segment_length``), and is a straight
+    segment of that length when the headings agree.  It still turns onto
+    ``end_heading``: lanes that meet at an angle would otherwise meet the
+    outgoing lane at that angle, their far borders metres apart.
     """
     dx = end_xyz[0] - start_xyz[0]
     dy = end_xyz[1] - start_xyz[1]
     chord = math.hypot(dx, dy)
     if chord < min_segment_length:
-        return ParamPoly3(
-            s=0.0,
-            x=start_xyz[0],
-            y=start_xyz[1],
-            hdg=start_heading,
-            length=min_segment_length,
-            bU=1.0,
-            pRange=PARAM_RANGE_ARC_LENGTH,
+        half_turn = 0.5 * math.atan2(
+            math.sin(end_heading - start_heading),
+            math.cos(end_heading - start_heading),
         )
+        if abs(half_turn) < 1e-9:
+            return ParamPoly3(
+                s=0.0,
+                x=start_xyz[0],
+                y=start_xyz[1],
+                hdg=start_heading,
+                length=min_segment_length,
+                bU=1.0,
+                pRange=PARAM_RANGE_ARC_LENGTH,
+            )
+        bisector = start_heading + half_turn
+        dx = min_segment_length * math.cos(bisector)
+        dy = min_segment_length * math.sin(bisector)
+        chord = min_segment_length
     cos_h, sin_h = math.cos(start_heading), math.sin(start_heading)
     # The end in the start's local frame, and the turn between the tangents.
     u1 = dx * cos_h + dy * sin_h
