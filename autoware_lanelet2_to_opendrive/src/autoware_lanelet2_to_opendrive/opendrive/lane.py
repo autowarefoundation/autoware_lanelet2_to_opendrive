@@ -212,6 +212,8 @@ class Lane:
         offset: CoordinateOffset = CoordinateOffset(),
         far_start_override: Optional[Tuple[float, float, float]] = None,
         far_end_override: Optional[Tuple[float, float, float]] = None,
+        widths_along_normals: bool = False,
+        road_length: Optional[float] = None,
     ) -> "Lane":
         """
         Construct a Lane from a Lanelet2 lanelet.
@@ -242,6 +244,13 @@ class Lane:
                 road's far edge of the lane, so width(0) is that lane's width
                 at the contact.  Set alongside ``anchor_start_override``.
             far_end_override: The s=length counterpart.
+            widths_along_normals: Measure the width along the reference
+                line's normal, from the anchor bound to the far bound
+                (``estimate_lanelet_width_along_normals``): on a road with a
+                ``<laneOffset>``, whose reference line does not run along
+                the anchor bound.
+            road_length: With ``widths_along_normals``, the length of the
+                road's plan view, which the width's arc lengths run to.
 
         Returns:
             Lane instance constructed from the lanelet
@@ -290,7 +299,21 @@ class Lane:
             )
 
         # Use reference line-based width calculation if reference line is provided
-        if reference_line_spline is not None:
+        if reference_line_spline is not None and widths_along_normals:
+            from ..centerline import estimate_lanelet_width_along_normals
+
+            width_spline = estimate_lanelet_width_along_normals(
+                lanelet,
+                reference_line_spline,
+                config,
+                anchor_start_override=anchor_start_override,
+                anchor_end_override=anchor_end_override,
+                offset=offset,
+                far_start_override=far_start_override,
+                far_end_override=far_end_override,
+                road_length=road_length,
+            )
+        elif reference_line_spline is not None:
             from ..centerline import estimate_lanelet_width_with_reference_line
 
             width_spline = estimate_lanelet_width_with_reference_line(

@@ -12,8 +12,8 @@ curvilinear frames built along it lost their projection domain).
 
 Where its curvature towards the lanes times the road's width passes
 ``SplineConstants.max_lane_side_curvature_width``, the reference line is
-smoothed there instead: it cuts the corner of the bound it follows, by
-decimetres, and no border folds.
+smoothed there instead and no border folds.  The road's ``<laneOffset>``
+keeps its lanes' borders on the bounds (test_reference_line_lane_offset.py).
 """
 
 import math

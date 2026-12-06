@@ -48,7 +48,7 @@ def _guard_heading_override(
 
 
 if TYPE_CHECKING:
-    pass
+    from ..centerline import Width1DSplineAdapter
 
 
 def _boundary_end_direction(points_xy: np.ndarray, at_start: bool) -> np.ndarray:
@@ -271,13 +271,15 @@ def _cap_lane_side_curvature(
     leaves at another.
 
     Wherever curvature towards the lanes times the distance to the far
-    border *far_xy* passes *limit*,
-    the vertices around it (as far either side as the road is wide) take a
-    fourth-order smoothing step, until none passes it: the line cuts the
-    corner, spreading the turn along itself.  A ghost point beyond each end,
-    along its held direction, takes part in the steps without moving, and
-    the end points do not move either, so the road still meets its
-    neighbours where and how it did.
+    border *far_xy* passes *limit*, the vertices around it (as far either
+    side as the road is wide) are replaced by the smoothest line through the
+    rest -- the one with the least squared second differences, so the turn
+    spreads along it -- and while any vertex still passes *limit* the window
+    grows, round its new violations and then twice as far, up to the whole
+    line.  A road with a ``<laneOffset>`` keeps its borders on its bounds
+    however far the line moves.  Two ghost points beyond each end, along its
+    held direction, and the end points themselves do not move, so the road
+    still meets its neighbours where and how it did.
     """
     if len(points_xy) < 3:
         return None
@@ -287,8 +289,9 @@ def _cap_lane_side_curvature(
     start_unit = start_unit / max(float(np.linalg.norm(start_unit)), eps)
     end_unit = np.asarray(end_dir, dtype=float)
     end_unit = end_unit / max(float(np.linalg.norm(end_unit)), eps)
-    # Two ghosts a side: the fourth-order stencil reaches two points out.
-    extended = np.vstack(
+    # Two ghosts a side, so the second differences at the end points see
+    # the held directions.
+    original = np.vstack(
         [
             points_xy[0] - 2.0 * spacing * start_unit,
             points_xy[0] - spacing * start_unit,
@@ -298,45 +301,60 @@ def _cap_lane_side_curvature(
         ]
     ).astype(float)
     # The first and last real points are 2 and -3; the end vertices count.
-    products = _lane_side_curvature_width(extended[1:-1], far_xy, lane_side)
+    products = _lane_side_curvature_width(original[1:-1], far_xy, lane_side)
     if not np.any(products > limit):
         return None
-    fixed = np.zeros(len(extended), dtype=bool)
+    fixed = np.zeros(len(original), dtype=bool)
     fixed[:3] = fixed[-3:] = True
+    count = len(original)
+    rows = np.arange(count - 2)
+    second_difference = np.zeros((count - 2, count))
+    second_difference[rows, rows] = 1.0
+    second_difference[rows, rows + 1] = -2.0
+    second_difference[rows, rows + 2] = 1.0
+
+    def dilate(mask: np.ndarray, reach: int) -> np.ndarray:
+        grown = np.zeros_like(mask)
+        for index in np.flatnonzero(mask):
+            grown[max(0, index - reach) : index + reach + 1] = True
+        return grown
+
+    window = np.zeros(count, dtype=bool)
+    smoothed = original
+    scale = 1
     for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_max_iterations):
-        over = np.zeros(len(extended), dtype=bool)
+        over = np.zeros(count, dtype=bool)
         over[1:-1] = products > limit
         if not np.any(over):
             break
         reach = int(
             math.ceil(
-                float(np.max(_distances_to_polyline(extended[over], far_xy)))
+                float(np.max(_distances_to_polyline(smoothed[over], far_xy)))
                 / max(spacing, eps)
             )
         )
-        # np.convolve's "same" output takes the longer input's length: keep
-        # the window no longer than the line.
-        reach = min(reach, (len(extended) - 1) // 2)
-        moving = (np.convolve(over, np.ones(2 * reach + 1), mode="same") > 0) & ~fixed
-        biharmonic = np.zeros_like(extended)
-        biharmonic[2:-2] = (
-            extended[:-4]
-            - 4.0 * extended[1:-3]
-            + 6.0 * extended[2:-2]
-            - 4.0 * extended[3:-1]
-            + extended[4:]
+        grown = (window | dilate(over, reach * scale)) & ~fixed
+        if np.array_equal(grown, window):
+            if np.all(window | fixed):
+                break
+            scale *= 2
+            continue
+        window = grown
+        smoothed = original.copy()
+        solution, *_ = np.linalg.lstsq(
+            second_difference[:, window],
+            -second_difference[:, ~window] @ original[~window],
+            rcond=None,
         )
-        # 1/16 keeps the explicit step stable (it must stay under 1/8).
-        extended[moving] -= biharmonic[moving] / 16.0
-        products = _lane_side_curvature_width(extended[1:-1], far_xy, lane_side)
-    else:
+        smoothed[window] = solution
+        products = _lane_side_curvature_width(smoothed[1:-1], far_xy, lane_side)
+    if np.any(products > limit):
         logger.debug(
             "Reference line still bends towards its lanes more tightly than "
-            "they are wide after %d smoothing passes (curvature x width %.2f)",
-            DEFAULT_CONFIG.spline.lane_side_curvature_max_iterations,
+            "they are wide after smoothing (curvature x width %.2f)",
             float(np.max(products)),
         )
-    return extended[2:-2]
+    return smoothed[2:-2]
 
 
 def _spline_lane_side_curvature_width(
@@ -383,6 +401,17 @@ class ReferenceLine:
         # Store the absolute elevation at the road start point (s=0)
         # This is needed for calculating signal z_offsets correctly
         self.elevation_offset = elevation_offset
+
+        # Set when the line was smoothed away from the bound its lanes start
+        # from: the road's <laneOffset> back to that bound (s -> signed
+        # offset along the left normal).  Its lanes' widths are then
+        # measured along the line's normal too.
+        self.lane_offset: Optional["Width1DSplineAdapter"] = None
+        # The bound the lanes start from, kept when the line has a
+        # ``lane_offset``: the road measures both again over its plan
+        # view's length (``plan_view_length``) once it has one.
+        self.lane_offset_anchor_xy: Optional[np.ndarray] = None
+        self.plan_view_length: Optional[float] = None
 
         # Create a Lane instance for the reference line
         # Import here to avoid circular import
@@ -663,8 +692,8 @@ class ReferenceLine:
 
         # Keep every border from folding: where the line would bend towards
         # the lanes more tightly than the road is wide (a kerb corner in the
-        # bound, or its end turning to the direction it is held to), it cuts
-        # the corner.  The far border is the outermost lanelet's far bound;
+        # bound, or its end turning to the direction it is held to), it runs
+        # smoother than the bound, and a <laneOffset> keeps the lanes on it.  The far border is the outermost lanelet's far bound;
         # the lanes lie right of the line in RHT, left in LHT.  The fitted
         # spline rounds the smoothed points a little tighter than they bend,
         # so it is checked itself and, while over the limit, the points are
@@ -732,6 +761,19 @@ class ReferenceLine:
             ):
                 break
             target *= 0.75
+        # A smoothed line no longer runs along the bound its lanes start
+        # from: the road carries a <laneOffset> back to that bound, and its
+        # lanes' widths are measured along the line's normal, so the borders
+        # stay where Lanelet2 draws them.
+        lane_offset = None
+        lane_offset_anchor_xy = None
+        if fit_points is not points_3d:
+            lane_offset_anchor_xy = points_3d[:, :2].copy()
+            from ..centerline import estimate_lane_offset_along_normals
+
+            lane_offset = estimate_lane_offset_along_normals(
+                centerline_2d, points_3d[:, :2]
+            )
         points_3d = fit_points
 
         # Generate height_spline: mapping from XY arc length (s) to relative elevation (z)
@@ -741,6 +783,15 @@ class ReferenceLine:
 
         # Resample to desired density (0.1m intervals) for height spline
         total_length_2d = centerline_2d.total_length
+        if lane_offset is not None:
+            # A smoothed line is shorter than the bound it was smoothed from:
+            # its points' heights are spread along its own length, so the
+            # road's ends keep the bound's end heights.
+            smoothed_steps = np.linalg.norm(np.diff(points_3d[:, :2], axis=0), axis=1)
+            xy_arc_lengths = np.concatenate(([0.0], np.cumsum(smoothed_steps)))
+            xy_arc_lengths *= total_length_2d / max(
+                float(xy_arc_lengths[-1]), DEFAULT_CONFIG.geometry.epsilon
+            )
         num_samples = max(10, int(np.ceil(total_length_2d / 0.1)) + 1)
         xy_arc_lengths_resampled = np.linspace(0, total_length_2d, num_samples)
 
@@ -760,6 +811,8 @@ class ReferenceLine:
             height_spline=height_spline,
             elevation_offset=elevation_offset,
         )
+        reference_line.lane_offset = lane_offset
+        reference_line.lane_offset_anchor_xy = lane_offset_anchor_xy
 
         # Derive the center-lane road mark from the boundary LineString used
         # for this reference line. For RHT the reference is the leftmost

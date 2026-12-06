@@ -45,7 +45,7 @@ from .geometry import (
     evaluate_plan_view_world,
 )
 from .lane_elements import LaneLink, RoadTypeDefinition, RoadTypeSpeed, SpeedUnit
-from .lane_sections import Lanes
+from .lane_sections import LaneOffset, Lanes
 from .reference_line import ReferenceLine
 from .road_links import Predecessor, RoadLink, Successor
 
@@ -526,7 +526,8 @@ class Road:
 
         lane_section = self.lanes.lane_sections[0]
         is_lht = self.rule == TrafficRule.LHT
-        t = 0.0
+        # Lane 0 lies at the road's <laneOffset>, if it has one.
+        t = self.lanes.lane_offset_at(s)
         if is_lht:
             # LHT: lanelets at ``sorted_index k`` carry lane id ``n - k``.
             # The anchor (rightBound) of lane ``n - k`` sits at
@@ -756,16 +757,18 @@ class Road:
         # s relative to the lane section start
         s_local = s - active_section.s_offset
 
-        # Use the innermost lane (closest to reference line) width / 2
+        # Use the innermost lane (closest to reference line) width / 2,
+        # from the lanes' centre (the <laneOffset>, if any).
+        lane_offset = self.lanes.lane_offset_at(s)
         if active_section.left_lanes:
             innermost = active_section.left_lanes.get(1)
             if innermost is not None and innermost.widths:
-                return _eval_width(innermost.widths, s_local) / 2.0
+                return lane_offset + _eval_width(innermost.widths, s_local) / 2.0
 
         if active_section.right_lanes:
             innermost = active_section.right_lanes.get(-1)
             if innermost is not None and innermost.widths:
-                return -(_eval_width(innermost.widths, s_local) / 2.0)
+                return lane_offset - (_eval_width(innermost.widths, s_local) / 2.0)
 
         return 0.0
 
@@ -1175,6 +1178,18 @@ class Road:
         # IMPORTANT: Use XY-plane length from geometries, not 3D spline length
         # ParamPoly3.from_spline() uses XY coordinates only, ignoring Z
         road_length = sum(geometry.length for geometry in geometries)
+        if (
+            reference_line.lane_offset is not None
+            and reference_line.lane_offset_anchor_xy is not None
+        ):
+            # The lane records of a road with a <laneOffset> run along its
+            # plan view, which can measure the line a little differently.
+            from ..centerline import estimate_lane_offset_along_normals
+
+            reference_line.plan_view_length = road_length
+            reference_line.lane_offset = estimate_lane_offset_along_normals(
+                centerline_2d, reference_line.lane_offset_anchor_xy, road_length
+            )
 
         def get_lanes() -> Lanes:
             """Create Lanes object from lanelet group."""
@@ -1197,6 +1212,14 @@ class Road:
                 end_far_xyz_override=end_far_xyz_override,
             )
             lanes = Lanes(lane_sections=[lane_section])
+            if reference_line.lane_offset is not None:
+                lanes.lane_offsets = [
+                    LaneOffset(s=s_piece, a=a, b=b, c=c, d=d)
+                    for s_piece, a, b, c, d in (
+                        reference_line.lane_offset.get_polynomial_segments()
+                    )
+                    if s_piece < road_length
+                ]
             return lanes
 
         # Extract geometry segment boundaries (s-coordinates)

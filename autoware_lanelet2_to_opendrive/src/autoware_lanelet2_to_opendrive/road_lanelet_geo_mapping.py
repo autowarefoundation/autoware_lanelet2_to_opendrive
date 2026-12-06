@@ -451,7 +451,9 @@ _REFERENCE_LINE_SAMPLE_SPACING: float = 0.5
 
 
 def _sample_reference_line_from_road(
-    road: "ConverterRoad", sample_spacing: float = _REFERENCE_LINE_SAMPLE_SPACING
+    road: "ConverterRoad",
+    sample_spacing: float = _REFERENCE_LINE_SAMPLE_SPACING,
+    with_lane_offset: bool = True,
 ) -> np.ndarray:
     """Sample a converter Road's planView into a uniform reference polyline.
 
@@ -471,6 +473,8 @@ def _sample_reference_line_from_road(
     Args:
         road: Converter Road object with ``plan_view`` containing geometries.
         sample_spacing: Target arc-length spacing (m) between sample points.
+        with_lane_offset: Shift the samples by the road's ``<laneOffset>``,
+            onto the lanes' inner edge (the line the lanelet bounds match).
 
     Returns:
         NumPy array of shape ``(N, 2)`` with global (x, y) coordinates.
@@ -500,7 +504,29 @@ def _sample_reference_line_from_road(
         x, y = _evaluate_geometry_world(geometries[idx], s - segment_starts[idx])
         points.append([x, y])
 
-    return np.array(points)
+    sampled = np.array(points)
+    # A road with a <laneOffset> starts its lanes off the reference line:
+    # the polyline the lanelet bounds are compared with is that inner edge.
+    lanes = getattr(road, "lanes", None)
+    if (
+        with_lane_offset
+        and lanes is not None
+        and lanes.lane_offsets
+        and len(sampled) >= 2
+    ):
+        tangents = np.gradient(sampled, axis=0)
+        tangents /= np.maximum(
+            np.linalg.norm(tangents, axis=1), DEFAULT_CONFIG.geometry.epsilon
+        )[:, None]
+        normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
+        offsets = np.array(
+            [
+                lanes.lane_offset_at(total_length * k / num_intervals)
+                for k in range(num_intervals + 1)
+            ]
+        )
+        sampled = sampled + offsets[:, None] * normals
+    return sampled
 
 
 # ---------------------------------------------------------------------------
@@ -563,7 +589,7 @@ def parse_roads_from_xodr(
     from .opendrive.geometry import Arc, Line, ParamPoly3, PlanView
     from .opendrive.lane import Lane
     from .opendrive.lane_section import LaneSection
-    from .opendrive.lane_sections import Lanes
+    from .opendrive.lane_sections import LaneOffset, Lanes
     from .opendrive.reference_line import ReferenceLine
     from .opendrive.road import Road
 
@@ -667,6 +693,17 @@ def parse_roads_from_xodr(
                 lane_section.center_lane = dummy_ref
 
         lanes_obj = Lanes(lane_sections=[lane_section])
+        if lanes_elem is not None:
+            lanes_obj.lane_offsets = [
+                LaneOffset(
+                    s=float(offset_elem.get("s", "0")),
+                    a=float(offset_elem.get("a", "0")),
+                    b=float(offset_elem.get("b", "0")),
+                    c=float(offset_elem.get("c", "0")),
+                    d=float(offset_elem.get("d", "0")),
+                )
+                for offset_elem in lanes_elem.findall("laneOffset")
+            ]
 
         road = Road(
             id=road_id,

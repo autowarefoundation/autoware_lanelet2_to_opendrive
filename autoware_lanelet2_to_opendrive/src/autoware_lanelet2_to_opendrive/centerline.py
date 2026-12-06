@@ -572,6 +572,231 @@ def estimate_lanelet_width_with_reference_line(
     return Width1DSplineAdapter(spline)
 
 
+def _normal_samples(
+    reference_line_spline: "Splines", road_length: Optional[float] = None
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sample a reference line every ``lane_offset_sample_spacing`` metres:
+    the arc lengths, the points and their left unit normals.
+
+    The arc lengths run to *road_length* when it is given: the length of the
+    road's ``<planView>``, whose fitted pieces can measure a sharply bent
+    line slightly shorter or longer than the spline does, so that the
+    road's lane records end where its plan view does."""
+    spline_length = float(reference_line_spline.total_length)
+    length = spline_length if road_length is None else float(road_length)
+    spacing = DEFAULT_CONFIG.spline.lane_offset_sample_spacing
+    count = max(
+        DEFAULT_CONFIG.centerline.min_sample_points_for_centerline,
+        int(np.ceil(max(length, spline_length) / spacing)) + 1,
+    )
+    s_values = np.linspace(0.0, length, count)
+    spline_s = np.linspace(0.0, spline_length, count)
+    points = np.array(
+        [np.asarray(reference_line_spline.evaluate(s))[:2] for s in spline_s]
+    )
+    tangents = np.array(
+        [
+            np.asarray(reference_line_spline.evaluate(s, derivative=1))[:2]
+            for s in spline_s
+        ]
+    )
+    norms = np.maximum(
+        np.linalg.norm(tangents, axis=1), DEFAULT_CONFIG.geometry.epsilon
+    )
+    tangents = tangents / norms[:, None]
+    normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
+    return s_values, points, normals
+
+
+def _offsets_along_normals(
+    points: np.ndarray, normals: np.ndarray, polyline_xy: np.ndarray
+) -> np.ndarray:
+    """Every signed offset ``t`` (along the left normal) at which the line
+    ``point + t * normal`` crosses *polyline_xy*, one row per point (NaN
+    where a segment is not crossed).  The first and last segments are taken
+    as running on beyond the polyline's ends, so that a normal at a road's
+    end still meets a bound whose end is cut slanted."""
+    eps = DEFAULT_CONFIG.geometry.epsilon
+    # Repeated points make segments of no length, which no line crosses and
+    # which would take the extension of a polyline's first or last segment.
+    steps = np.linalg.norm(np.diff(polyline_xy, axis=0), axis=1)
+    keep = np.concatenate(
+        ([True], steps > DEFAULT_CONFIG.geometry.point_distance_threshold)
+    )
+    polyline_xy = polyline_xy[keep]
+    if len(polyline_xy) < 2:
+        return np.full((len(points), 1), np.nan)
+    starts = polyline_xy[:-1]
+    deltas = np.diff(polyline_xy, axis=0)
+    rel = starts[None, :, :] - points[:, None, :]  # (S, M, 2)
+    n_x = normals[:, 0][:, None]
+    n_y = normals[:, 1][:, None]
+    d_x = deltas[:, 0][None, :]
+    d_y = deltas[:, 1][None, :]
+    det = d_x * n_y - n_x * d_y
+    safe = np.where(np.abs(det) > eps, det, np.nan)
+    t = (d_x * rel[:, :, 1] - d_y * rel[:, :, 0]) / safe
+    v = (n_x * rel[:, :, 1] - n_y * rel[:, :, 0]) / safe
+    low = np.zeros(len(starts))
+    high = np.ones(len(starts))
+    low[0] = -np.inf
+    high[-1] = np.inf
+    inside = (v >= low[None, :] - eps) & (v <= high[None, :] + eps)
+    return np.where(inside, t, np.nan)
+
+
+def _fit_within_tolerance(s_values: np.ndarray, values: np.ndarray) -> CubicSpline1D:
+    """Cubic pieces through some of the samples, every sample within
+    ``lane_offset_fit_tolerance`` of them: knots a
+    ``lane_offset_knot_spacing`` apart, plus the worst-fitting sample until
+    none is off by more."""
+    spline_constants = DEFAULT_CONFIG.spline
+    count = len(s_values)
+    step = max(
+        1,
+        int(
+            round(
+                spline_constants.lane_offset_knot_spacing
+                / max(float(s_values[1] - s_values[0]), DEFAULT_CONFIG.geometry.epsilon)
+            )
+        ),
+    )
+    knots = set(range(0, count, step)) | {count - 1}
+    # A not-a-knot cubic needs four knots.
+    knots |= {int(i) for i in np.linspace(0, count - 1, 4).round()}
+    while True:
+        chosen = np.array(sorted(knots))
+        spline = CubicSpline1D(s_values[chosen], values[chosen], bc_type="not-a-knot")
+        errors = np.abs(np.asarray(spline.spline(s_values), dtype=float) - values)
+        worst = int(np.argmax(errors))
+        if (
+            errors[worst] <= spline_constants.lane_offset_fit_tolerance
+            or worst in knots
+        ):
+            return spline
+        knots.add(worst)
+
+
+def _fill_gaps(s_values: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Interpolate the samples a normal found nothing for from their
+    neighbours."""
+    found = ~np.isnan(values)
+    if not np.any(found):
+        raise ValueError("no normal of the reference line meets the bound")
+    if np.all(found):
+        return values
+    return np.interp(s_values, s_values[found], values[found])
+
+
+def _nearest_offsets(crossings: np.ndarray, near: np.ndarray) -> np.ndarray:
+    """Per row, the crossing closest to *near* (NaN where there is none)."""
+    distance = np.where(np.isnan(crossings), np.inf, np.abs(crossings - near[:, None]))
+    best = np.argmin(distance, axis=1)
+    chosen = crossings[np.arange(len(crossings)), best]
+    return np.where(
+        np.isfinite(distance[np.arange(len(crossings)), best]), chosen, np.nan
+    )
+
+
+def estimate_lane_offset_along_normals(
+    reference_line_spline: "Splines",
+    anchor_xy: np.ndarray,
+    road_length: Optional[float] = None,
+) -> Width1DSplineAdapter:
+    """The ``<laneOffset>`` of a road whose reference line does not follow
+    the bound its lanes start from: at each s, the signed distance along the
+    line's left normal to *anchor_xy*, the crossing nearest the line
+    (*road_length*: see ``_normal_samples``)."""
+    s_values, points, normals = _normal_samples(reference_line_spline, road_length)
+    crossings = _offsets_along_normals(points, normals, np.asarray(anchor_xy)[:, :2])
+    offsets = _fill_gaps(s_values, _nearest_offsets(crossings, np.zeros(len(s_values))))
+    return Width1DSplineAdapter(_fit_within_tolerance(s_values, offsets))
+
+
+def estimate_lanelet_width_along_normals(
+    lanelet: lanelet2.core.Lanelet,
+    reference_line_spline: "Splines",
+    config: WidthEstimationConfig,
+    anchor_start_override: Optional[Tuple[float, float, float]] = None,
+    anchor_end_override: Optional[Tuple[float, float, float]] = None,
+    offset: CoordinateOffset = CoordinateOffset(),
+    far_start_override: Optional[Tuple[float, float, float]] = None,
+    far_end_override: Optional[Tuple[float, float, float]] = None,
+    road_length: Optional[float] = None,
+) -> Width1DSplineAdapter:
+    """A lanelet's width on a road with a ``<laneOffset>``: at each s, how
+    far the reference line's normal runs from the lanelet's anchor bound to
+    its far bound.  Measured this way, the lane's borders lie on its bounds
+    however the reference line runs (``estimate_lane_offset_along_normals``);
+    the overrides are those of ``estimate_lanelet_width_with_reference_line``
+    (*road_length*: see ``_normal_samples``).
+    """
+    from .util import extract_points_3d
+
+    left = extract_points_3d(lanelet.leftBound, offset=offset)[:, :2].copy()
+    right = extract_points_3d(lanelet.rightBound, offset=offset)[:, :2].copy()
+    if config.reference == WidthReference.LEFT_BOUND:
+        anchor, far, lane_side = left, right, -1.0
+    elif config.reference == WidthReference.RIGHT_BOUND:
+        anchor, far, lane_side = right, left, 1.0
+    else:
+        raise ValueError(f"Unsupported width reference: {config.reference}")
+    for points, start, end in (
+        (anchor, anchor_start_override, anchor_end_override),
+        (far, far_start_override, far_end_override),
+    ):
+        if start is not None:
+            points[0] = np.asarray(start, dtype=float)[:2]
+        if end is not None:
+            points[-1] = np.asarray(end, dtype=float)[:2]
+
+    s_values, points_on_line, normals = _normal_samples(
+        reference_line_spline, road_length
+    )
+    anchor_t = _fill_gaps(
+        s_values,
+        _nearest_offsets(
+            _offsets_along_normals(points_on_line, normals, anchor),
+            np.zeros(len(s_values)),
+        ),
+    )
+    far_crossings = _offsets_along_normals(points_on_line, normals, far)
+    # The far bound lies on the lanes' side of the anchor bound: of its
+    # crossings, the nearest one there.
+    beyond = np.where(
+        lane_side * (far_crossings - anchor_t[:, None]) >= 0.0, far_crossings, np.nan
+    )
+    far_t = _fill_gaps(s_values, _nearest_offsets(beyond, anchor_t))
+    widths = lane_side * (far_t - anchor_t)
+    # At the road's ends the width is the distance between the bounds' end
+    # points, as on every other road: the junction phase pins the roads
+    # that meet there to those lane edges.  On a road shorter than two blend
+    # lengths each correction fades out by its middle, so that neither
+    # reaches the other end.
+    blend = max(
+        min(
+            DEFAULT_CONFIG.spline.lane_offset_end_blend_length,
+            0.5 * float(s_values[-1]),
+        ),
+        DEFAULT_CONFIG.geometry.epsilon,
+    )
+    to_start = s_values
+    to_end = s_values[-1] - s_values
+    start_correction = float(np.linalg.norm(anchor[0] - far[0])) - widths[0]
+    end_correction = float(np.linalg.norm(anchor[-1] - far[-1])) - widths[-1]
+    widths = (
+        widths
+        + start_correction * np.clip(1.0 - to_start / blend, 0.0, 1.0)
+        + end_correction * np.clip(1.0 - to_end / blend, 0.0, 1.0)
+    )
+    widths = np.maximum(widths, 0.0)
+    logger.debug(
+        f"Width along normals for lanelet {lanelet.id}: "
+        f"min={widths.min():.3f}m, max={widths.max():.3f}m"
+    )
+    return Width1DSplineAdapter(_fit_within_tolerance(s_values, widths))
+
+
 def estimate_lanelet_width_as_spline(
     lanelet: lanelet2.core.Lanelet,
     config: WidthEstimationConfig,

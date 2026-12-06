@@ -81,7 +81,9 @@ def _lane_offset_at(road, s: float) -> float:
 
 def _borders(road, traffic_rule: str):
     """The lane's inner and outer border, sampled along the reference."""
-    reference = _sample_reference_line_from_road(road, SAMPLE_SPACING_M)
+    reference = _sample_reference_line_from_road(
+        road, SAMPLE_SPACING_M, with_lane_offset=False
+    )
     tangents = np.gradient(reference, axis=0)
     tangents /= np.linalg.norm(tangents, axis=1)[:, None]
     left_normals = np.stack([-tangents[:, 1], tangents[:, 0]], axis=1)
@@ -114,10 +116,6 @@ def _distance_to_polyline(
     return best
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the smoothed reference line is the lane's inner edge: it cuts the kerb",
-)
 @pytest.mark.parametrize("traffic_rule", ["RHT", "LHT"])
 def test_the_lane_borders_stay_on_the_bounds(traffic_rule):
     road, kerb, other = _road(traffic_rule)
@@ -133,3 +131,24 @@ def test_the_lane_borders_stay_on_the_bounds(traffic_rule):
     assert max(_distance_to_polyline(p, other) for p in outer) < TOLERANCE_M
     # ... and it runs forward everywhere: it does not fold.
     assert np.all(np.diff(outer[:, 0]) > 0.0)
+
+
+@pytest.mark.parametrize("traffic_rule", ["RHT", "LHT"])
+def test_the_geometric_mapping_reads_the_lane_offset(traffic_rule):
+    """The lanelet -> road matcher compares lanelet bounds with the lanes'
+    inner edge, which a road with a ``<laneOffset>`` draws off its reference
+    line: read back from the ``.xodr``, that edge runs along the kerb."""
+    import lxml.etree as ET
+
+    from autoware_lanelet2_to_opendrive.road_lanelet_geo_mapping import (
+        parse_roads_from_xodr,
+    )
+
+    road, kerb, _ = _road(traffic_rule)
+    root = ET.Element("OpenDRIVE")
+    root.append(road.to_xml())
+    (parsed,) = parse_roads_from_xodr(None, root)  # type: ignore[arg-type]
+
+    assert parsed.lanes.lane_offsets
+    edge = _sample_reference_line_from_road(parsed)
+    assert max(_distance_to_polyline(p, kerb) for p in edge) < TOLERANCE_M

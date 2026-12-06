@@ -220,6 +220,8 @@ class LaneSection:
                 offset=offset,
                 far_start_override=(start_far_xyz_override if is_outermost else None),
                 far_end_override=(end_far_xyz_override if is_outermost else None),
+                widths_along_normals=reference_line.lane_offset is not None,
+                road_length=reference_line.plan_view_length,
             )
             if is_lht:
                 lane_section._add_left_lane(lane)
