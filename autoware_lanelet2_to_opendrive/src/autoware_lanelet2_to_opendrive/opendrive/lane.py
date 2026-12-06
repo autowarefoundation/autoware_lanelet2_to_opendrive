@@ -247,20 +247,9 @@ class Lane:
             Lane instance constructed from the lanelet
         """
         # Determine lane type from lanelet attributes
-        if "subtype" in lanelet.attributes:
-            subtype = lanelet.attributes["subtype"]
-            if subtype in ["road", "highway"]:
-                lane_type = LaneType.DRIVING
-            elif subtype in ["walkway", "pedestrian_lane"]:
-                lane_type = LaneType.SIDEWALK
-            elif subtype == "road_shoulder":
-                lane_type = LaneType.SHOULDER
-            elif subtype == "bicycle_lane":
-                lane_type = LaneType.BIKING
-            else:
-                lane_type = LaneType.DRIVING
-        else:
-            lane_type = LaneType.DRIVING
+        lane_type = LaneType.of_subtype(
+            lanelet.attributes["subtype"] if "subtype" in lanelet.attributes else None
+        )
 
         # Predecessor and successor will be set later via set_lane_links
         # after all roads are constructed and lanelet-to-lane mappings are available
