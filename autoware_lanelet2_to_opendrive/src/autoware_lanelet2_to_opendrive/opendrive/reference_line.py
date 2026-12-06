@@ -1,6 +1,7 @@
 """ReferenceLine implementation for OpenDRIVE conversion."""
 
 import logging
+import math
 from typing import TYPE_CHECKING, List, Optional, Set, Tuple, Union
 
 import lanelet2
@@ -48,6 +49,122 @@ def _guard_heading_override(
 
 if TYPE_CHECKING:
     pass
+
+
+def _boundary_end_direction(points_xy: np.ndarray, at_start: bool) -> np.ndarray:
+    """Return the unit direction of a boundary polyline at one of its ends.
+
+    Taken along the chord to the first vertex at least
+    ``SplineConstants.resample_spacing`` from the end (or the far end of a
+    shorter polyline), so a stub segment a few centimetres long does not
+    decide it.  Points along the polyline at both ends.  Returns a zero
+    vector for a degenerate polyline.
+    """
+    ordered = points_xy if at_start else points_xy[::-1]
+    lookback = DEFAULT_CONFIG.spline.resample_spacing
+    chord = np.zeros(2)
+    for point in ordered[1:]:
+        chord = point - ordered[0]
+        if np.linalg.norm(chord) >= lookback:
+            break
+    length = float(np.linalg.norm(chord))
+    if length < DEFAULT_CONFIG.geometry.epsilon:
+        return np.zeros(2)
+    direction = chord / length
+    return direction if at_start else -direction
+
+
+def _cut_slanted(lanelet: lanelet2.core.Lanelet, at_start: bool) -> bool:
+    """True if ``lanelet`` is cut off on a slant at one end.
+
+    Its two bounds run the same way there (within
+    ``SplineConstants.max_end_edge_skew_rad`` of each other) while the end
+    edge joining their end points is skewed more than that off square to
+    them.  A lanelet whose bounds part ways at its end is turning within its
+    own length: its edge is turned with the lane, not slanted.
+    """
+    if len(lanelet.leftBound) < 2 or len(lanelet.rightBound) < 2:
+        return False
+    left = np.array([[p.x, p.y] for p in lanelet.leftBound])
+    right = np.array([[p.x, p.y] for p in lanelet.rightBound])
+    left_dir = _boundary_end_direction(left, at_start)
+    right_dir = _boundary_end_direction(right, at_start)
+    if not np.any(left_dir) or not np.any(right_dir):
+        return False
+    limit = DEFAULT_CONFIG.spline.max_end_edge_skew_rad
+    if _angle_between(left_dir, right_dir) > limit:
+        return False
+    idx = 0 if at_start else -1
+    edge = right[idx] - left[idx]
+    square = np.array([-edge[1], edge[0]])
+    if not np.any(square):
+        return False
+    return _angle_between(square, left_dir + right_dir) > limit
+
+
+def _slanted_edge_direction(
+    lanelet: lanelet2.core.Lanelet,
+    at_start: bool,
+    routing_graph: Optional[RoutingGraph],
+    border: str,
+) -> Optional[np.ndarray]:
+    """Direction to leave ``lanelet``'s end edge along, if it is a slanted cut.
+
+    Two consecutive roads take their tangents at a shared edge from the
+    same rule, so the decision belongs to the edge, not to one lanelet: the
+    lanelets across it (``routing_graph``'s neighbours at that end) and
+    their siblings on this side must all be cut on a slant
+    (:func:`_cut_slanted`), and their ``border`` bounds -- the reference
+    side, where the roads' reference lines meet -- must all run the same
+    way, within ``SplineConstants.max_end_edge_skew_rad`` of each other.
+    Returns the mean of those bounds' directions, in ``lanelet``'s own
+    direction of travel, so every road at the edge leaves it along the
+    same tangent.  Returns ``None`` otherwise: the edge is a real bend,
+    which its perpendicular smooths, and the roads keep taking their
+    tangents square to it.
+    """
+    if not _cut_slanted(lanelet, at_start):
+        return None
+    this_side = {lanelet.id: lanelet}
+    across: List[lanelet2.core.Lanelet] = []
+    if routing_graph is not None:
+        across = list(
+            routing_graph.previous(lanelet)
+            if at_start
+            else routing_graph.following(lanelet)
+        )
+        for other in across:
+            for sibling in (
+                routing_graph.following(other)
+                if at_start
+                else routing_graph.previous(other)
+            ):
+                this_side[sibling.id] = sibling
+    members = [(m, at_start) for m in this_side.values()]
+    members += [(m, not at_start) for m in across]
+    if not all(_cut_slanted(m, end) for m, end in members):
+        return None
+    directions = [
+        _boundary_end_direction(
+            np.array([[p.x, p.y] for p in getattr(m, f"{border}Bound")]), end
+        )
+        for m, end in members
+    ]
+    if not all(np.any(d) for d in directions):
+        return None
+    limit = DEFAULT_CONFIG.spline.max_end_edge_skew_rad
+    if any(_angle_between(directions[0], d) > limit for d in directions[1:]):
+        return None
+    mean = np.sum(directions, axis=0)
+    return mean / float(np.linalg.norm(mean))
+
+
+def _angle_between(a: np.ndarray, b: np.ndarray) -> float:
+    """Unsigned angle (radians) between two non-zero 2D vectors."""
+    cosine = float(np.dot(a, b)) / (
+        float(np.linalg.norm(a) * np.linalg.norm(b)) + DEFAULT_CONFIG.geometry.epsilon
+    )
+    return math.acos(max(-1.0, min(1.0, cosine)))
 
 
 def resample_points_3d(points_3d: np.ndarray, spacing: float) -> np.ndarray:
@@ -354,6 +471,27 @@ class ReferenceLine:
             start_vel, end_vel = -end_vel, -start_vel
             logger.debug("Reversed velocity vectors to match reversed boundary points")
 
+        # A lanelet cut off on a slant does not say which way the road runs
+        # at that end: leave its end edge along the bounds instead of square
+        # to it.  The directions are in the lanelet's own direction of
+        # travel; ``boundary_reversed`` swaps its ends with the reference
+        # line's and turns them round.
+        slanted_start = _slanted_edge_direction(
+            reference_lanelet, True, routing_graph, border
+        )
+        slanted_end = _slanted_edge_direction(
+            reference_lanelet, False, routing_graph, border
+        )
+        if boundary_reversed:
+            slanted_start, slanted_end = (
+                None if slanted_end is None else -slanted_end,
+                None if slanted_start is None else -slanted_start,
+            )
+        if slanted_start is not None:
+            start_vel = slanted_start
+        if slanted_end is not None:
+            end_vel = slanted_end
+
         # Apply the heading overrides (direction half of the junction contact
         # contract).  These must come *after* the reversal above: they are
         # stated in the frame of the emitted reference line, which is what
@@ -377,31 +515,21 @@ class ReferenceLine:
                 [np.cos(end_hdg_override), np.sin(end_hdg_override)], dtype=float
             )
 
-        # Create B-spline directly from corrected points.  When the caller
-        # overrode start/end points (junction endpoint fidelity) the
-        # override point can be up to a few decimetres away from the second
-        # or second-to-last input point.  With the default weight mix
-        # (hard=80, soft=20) the LSQ solver trades ~10-20 cm of boundary
-        # error for better data fit, which re-introduces the gap we are
-        # trying to close.  Boost the hard-constraint weight enough to
-        # land well inside the 5 cm test tolerance without distorting the
-        # interior fit so much that the resulting reference line strays
-        # outside the corridor of the source lanelets — the geometric
-        # lanelet→road matcher (road_lanelet_geo_mapping) compares lanelet
-        # boundaries against the rendered road geometry and a too-aggressive
-        # weight (e.g. 1e6) shifts neighbouring lanelets to a different
-        # road in the matching, breaking conversion-vs-geo cross-validation.
-        # ``endpoint_pin_weight`` (1e4) gives sub-millimetre endpoint accuracy
-        # while keeping the interior within ~1 cm of the default-weight fit.
-        has_override = (
-            start_xyz_override is not None
-            or end_xyz_override is not None
-            or start_hdg_override is not None
-            or end_hdg_override is not None
-        )
-        spline_hard_weight: Optional[float] = (
-            DEFAULT_CONFIG.spline.endpoint_pin_weight if has_override else None
-        )
+        # Create B-spline directly from corrected points, with its ends
+        # pinned.  A road meets its neighbours only where its reference line
+        # lands on its boundary's ends (or on the junction phase's endpoint
+        # overrides, which can sit a few decimetres from the next input
+        # point).  With the default weight mix (hard=80, soft=20) the LSQ
+        # solver trades centimetres of endpoint error for a better data fit
+        # -- up to 10-20 cm at an override, and 7 cm at the end of a lanelet
+        # that turns within its own length (road 203 of nishishinjuku) -- and
+        # that error is a gap at the contact.  ``endpoint_pin_weight`` (1e4)
+        # gives sub-millimetre endpoint accuracy while keeping the interior
+        # within ~1 cm of the default-weight fit; a much larger weight (e.g.
+        # 1e6) distorts the interior enough that the geometric lanelet→road
+        # matcher (road_lanelet_geo_mapping) assigns neighbouring lanelets to
+        # a different road, breaking conversion-vs-geo cross-validation.
+        spline_hard_weight = DEFAULT_CONFIG.spline.endpoint_pin_weight
         centerline_2d = Splines(
             points_3d[:, :2],  # Use corrected XY points
             start_vel=start_vel,

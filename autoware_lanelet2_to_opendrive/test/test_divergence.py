@@ -716,3 +716,40 @@ def test_apply_divergence_synthesis_gives_sites_sharing_a_road_end_one_junction(
         assert {(c.kwargs["element_type"], c.kwargs["element_id"]) for c in calls} == {
             (ElementType.JUNCTION, junction.id)
         }, (road_id, method)
+
+
+def _poly3_end_heading(geometry) -> float:
+    """Tangent angle of a ``paramPoly3`` at its far end."""
+    from autoware_lanelet2_to_opendrive.opendrive.geometry import (
+        PARAM_RANGE_NORMALIZED,
+    )
+
+    p = 1.0 if geometry.pRange == PARAM_RANGE_NORMALIZED else geometry.length
+    du = geometry.bU + 2.0 * geometry.cU * p + 3.0 * geometry.dU * p * p
+    dv = geometry.bV + 2.0 * geometry.cV * p + 3.0 * geometry.dV * p * p
+    return geometry.hdg + math.atan2(dv, du)
+
+
+@pytest.mark.parametrize("chord", [0.004, 0.017])
+def test_a_connector_arrives_along_the_outgoing_lane_however_short(chord):
+    """Coincident anchors still turn the connector onto the outgoing tangent.
+
+    A connector between anchors closer than ``min_segment_length`` used to
+    be a straight segment along the incoming tangent.  Where the two lanes
+    meet at an angle (road 300 into road 299 on nishishinjuku: 13.4 deg) the
+    straight connector meets the outgoing lane at that angle, and a lane
+    4.9 m wide then misses it by 1.1 m at its far border.  Only a connector
+    whose anchors happened to be 1 cm apart or more turned.
+    """
+    from autoware_lanelet2_to_opendrive.divergence import (
+        _hermite_connector_geometry,
+    )
+
+    turn = math.radians(13.4)
+    geometry = _hermite_connector_geometry(
+        (0.0, 0.0, 0.0), (chord, 0.0, 0.0), 0.0, turn, 0.01
+    )
+
+    assert geometry.hdg == pytest.approx(0.0)
+    assert _poly3_end_heading(geometry) == pytest.approx(turn, abs=1e-6)
+    assert geometry.length >= 0.01

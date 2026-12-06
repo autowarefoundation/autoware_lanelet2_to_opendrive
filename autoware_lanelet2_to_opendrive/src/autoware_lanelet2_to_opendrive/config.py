@@ -75,15 +75,24 @@ class SplineConstants:
         curvature_threshold: Threshold for high curvature detection (radians)
         curvature_multiplier: Multiplier for control points in high curvature regions
         endpoint_pin_weight: Hard-constraint weight used instead of
-            ``hard_constraint_weight`` when a reference-line endpoint position
-            or heading is pinned (junction contact).  Gives sub-millimetre
-            endpoint accuracy; much larger values (e.g. 1e6) distort the
-            interior fit enough to confuse the lanelet-to-road matcher.
+            ``hard_constraint_weight`` for every reference line, whose
+            endpoint positions and headings are where it meets its
+            neighbours (its boundary's ends, or a junction contact's
+            overrides).  Gives sub-millimetre endpoint accuracy; much larger
+            values (e.g. 1e6) distort the interior fit enough to confuse the
+            lanelet-to-road matcher.
         max_heading_override_rad: Largest angle (radians, default ~20 deg)
             by which a pinned endpoint heading may differ from the
             reference line's own boundary tangent.  Beyond it the heading
             pin is dropped for that end (the position pin is kept), since
             forcing it would bend a short connector into an S-curve.
+        max_end_edge_skew_rad: Largest angle (radians, default ~20 deg) by
+            which a lanelet's end edge may be skewed off square to its
+            boundary and still set the reference line's end tangent (the
+            tangent is perpendicular to that edge, which keeps consecutive
+            roads sharing the edge G1-continuous).  A lanelet cut off on a
+            slant beyond it gets the boundary's own direction instead;
+            following the edge would curl the line through its last metres.
         resample_spacing: Maximum spacing (m) between consecutive input points
             handed to the reference-line spline fitter. Raw Lanelet2
             boundaries are digitised with an arbitrary vertex density -- gaps
@@ -118,6 +127,7 @@ class SplineConstants:
     curvature_multiplier: float = 1.5
     endpoint_pin_weight: float = 1e4
     max_heading_override_rad: float = 0.35
+    max_end_edge_skew_rad: float = 0.35
     resample_spacing: float = 1.0
 
 

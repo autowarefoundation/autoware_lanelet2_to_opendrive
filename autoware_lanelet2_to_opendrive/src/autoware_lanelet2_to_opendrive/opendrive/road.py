@@ -464,6 +464,7 @@ class Road:
         self,
         sorted_index: int,
         at_start: bool,
+        far_edge: bool = False,
     ) -> Optional[Tuple[float, float, float, float]]:
         """Return the rendered ``(x, y, z, heading)`` of the anchor boundary
         of the lanelet at ``sorted_index`` at the road's ``s=0`` or
@@ -493,6 +494,11 @@ class Road:
         and the reference line — the lane-aware pin target used when a
         connecting road joins a non-outermost lane of a regular road
         (see #437).
+
+        With ``far_edge`` the pose is the lane's other edge instead, one lane
+        width further out: the width half of the contact contract (a
+        connecting road's lane is measured to it, so it is as wide as the
+        lane it joins).
 
         Returns ``None`` if the road is missing geometry, lanes, or the
         sorted-lanelet index is out of range.
@@ -527,7 +533,7 @@ class Road:
             # ``t = + sum(widths of lanes 1 .. n - k - 1)`` — the widths of
             # the lanelets to its right (more rightward in sorted order).
             target_lane_id = n - sorted_index
-            for lane_id in range(1, target_lane_id):
+            for lane_id in range(1, target_lane_id + (1 if far_edge else 0)):
                 lane = lane_section.left_lanes.get(lane_id)
                 if lane is None:
                     return None
@@ -540,7 +546,7 @@ class Road:
             # The anchor (leftBound) of lane ``-(k + 1)`` sits at
             # ``t = - sum(widths of lanes -1 .. -k)`` — the widths of the
             # lanelets to its left in sorted order.
-            for j in range(1, sorted_index + 1):
+            for j in range(1, sorted_index + (2 if far_edge else 1)):
                 lane = lane_section.right_lanes.get(-j)
                 if lane is None:
                     return None
@@ -1086,6 +1092,8 @@ class Road:
         offset: CoordinateOffset = CoordinateOffset(),
         start_hdg_override: Optional[float] = None,
         end_hdg_override: Optional[float] = None,
+        start_far_xyz_override: Optional[Tuple[float, float, float]] = None,
+        end_far_xyz_override: Optional[Tuple[float, float, float]] = None,
     ) -> "Road":
         """Construct a Road from a group of lanelets.
 
@@ -1117,6 +1125,12 @@ class Road:
                 from it by ``2 * w * sin(dpsi / 2)``.
             end_hdg_override: The s=length counterpart of
                 ``start_hdg_override``.
+            start_far_xyz_override: Optional world-frame (x, y, z) far edge
+                of the linked road's lane at s=0, the width half of the
+                contact: the outermost lane's width there is measured to it,
+                so it is as wide as the lane it joins.
+            end_far_xyz_override: The s=length counterpart of
+                ``start_far_xyz_override``.
 
         Returns:
             Road object constructed from the lanelet group
@@ -1179,6 +1193,8 @@ class Road:
                 start_hdg_override=start_hdg_override,
                 end_hdg_override=end_hdg_override,
                 reference_line=reference_line,
+                start_far_xyz_override=start_far_xyz_override,
+                end_far_xyz_override=end_far_xyz_override,
             )
             lanes = Lanes(lane_sections=[lane_section])
             return lanes
@@ -1564,6 +1580,7 @@ class Road:
         def _lane_aware_endpoint(
             group: Set[lanelet2.core.Lanelet],
             direction: str,
+            far_edge: bool = False,
         ) -> Optional[Tuple[float, float, float, float]]:
             """Resolve the rendered pose at the connecting group's anchor lane.
 
@@ -1631,6 +1648,7 @@ class Road:
             return r.evaluate_lane_anchor_pose(
                 sorted_index=sorted_index,
                 at_start=(direction == "following"),
+                far_edge=far_edge,
             )
 
         current_road_id = starting_road_id
@@ -1679,6 +1697,14 @@ class Road:
                 end_override, end_hdg_override = _split_anchor_pose(
                     _lane_aware_endpoint(adjacent_group, "following")
                 )
+                # The same lanes' far edges: the outermost lane is measured
+                # to them, so it is as wide as the lane it joins.
+                start_far_override, _ = _split_anchor_pose(
+                    _lane_aware_endpoint(adjacent_group, "previous", far_edge=True)
+                )
+                end_far_override, _ = _split_anchor_pose(
+                    _lane_aware_endpoint(adjacent_group, "following", far_edge=True)
+                )
 
                 try:
                     road = Road.construct_from_lanelet_groups(
@@ -1696,6 +1722,8 @@ class Road:
                         offset=offset,
                         start_hdg_override=start_hdg_override,
                         end_hdg_override=end_hdg_override,
+                        start_far_xyz_override=start_far_override,
+                        end_far_xyz_override=end_far_override,
                     )
 
                     # Set the junction field to mark this as a connecting road

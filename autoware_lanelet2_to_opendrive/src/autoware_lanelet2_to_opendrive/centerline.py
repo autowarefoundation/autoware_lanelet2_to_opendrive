@@ -414,6 +414,8 @@ def estimate_lanelet_width_with_reference_line(
     anchor_start_override: Optional[Tuple[float, float, float]] = None,
     anchor_end_override: Optional[Tuple[float, float, float]] = None,
     offset: CoordinateOffset = CoordinateOffset(),
+    far_start_override: Optional[Tuple[float, float, float]] = None,
+    far_end_override: Optional[Tuple[float, float, float]] = None,
 ) -> Width1DSplineAdapter:
     """
     Estimate lanelet width as a spline using road reference line s-coordinates.
@@ -436,6 +438,15 @@ def estimate_lanelet_width_with_reference_line(
             last sample of the anchor boundary, used for the s=length side.
         offset: Coordinate offset to subtract from extracted boundary points.
             Defaults to a zero offset.
+        far_start_override: Optional (x, y, z) coordinate that replaces the
+            first sample of the other (far) boundary: the linked regular
+            road's far edge of the same lane, so the width at s=0 is that
+            lane's width at the contact.  Without it the width there is
+            measured to this lanelet's own far bound, which differs wherever
+            the linked road's cross-section is not this lanelet's start edge
+            (a regular road ending square to its lanes at a slanted cut).
+            Only the XY components are used.
+        far_end_override: The s=length counterpart of ``far_start_override``.
 
     Returns:
         Width1DSplineAdapter with s-coordinates aligned to road reference line
@@ -480,6 +491,12 @@ def estimate_lanelet_width_with_reference_line(
             anchor_points[0, :2] = np.asarray(anchor_start_override, dtype=float)[:2]
         if anchor_end_override is not None:
             anchor_points[-1, :2] = np.asarray(anchor_end_override, dtype=float)[:2]
+    if far_start_override is not None or far_end_override is not None:
+        other_points = other_points.copy()
+        if far_start_override is not None:
+            other_points[0, :2] = np.asarray(far_start_override, dtype=float)[:2]
+        if far_end_override is not None:
+            other_points[-1, :2] = np.asarray(far_end_override, dtype=float)[:2]
 
     # Get road reference line total length
     road_length = reference_line_spline.total_length
