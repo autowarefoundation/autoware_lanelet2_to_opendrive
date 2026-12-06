@@ -75,10 +75,12 @@ class SplineConstants:
         curvature_threshold: Threshold for high curvature detection (radians)
         curvature_multiplier: Multiplier for control points in high curvature regions
         endpoint_pin_weight: Hard-constraint weight used instead of
-            ``hard_constraint_weight`` when a reference-line endpoint position
-            or heading is pinned (junction contact).  Gives sub-millimetre
-            endpoint accuracy; much larger values (e.g. 1e6) distort the
-            interior fit enough to confuse the lanelet-to-road matcher.
+            ``hard_constraint_weight`` for every reference line, whose
+            endpoint positions and headings are where it meets its
+            neighbours (its boundary's ends, or a junction contact's
+            overrides).  Gives sub-millimetre endpoint accuracy; much larger
+            values (e.g. 1e6) distort the interior fit enough to confuse the
+            lanelet-to-road matcher.
         max_heading_override_rad: Largest angle (radians, default ~20 deg)
             by which a pinned endpoint heading may differ from the
             reference line's own boundary tangent.  Beyond it the heading

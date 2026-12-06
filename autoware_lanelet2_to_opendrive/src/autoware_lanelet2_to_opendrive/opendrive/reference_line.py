@@ -515,31 +515,21 @@ class ReferenceLine:
                 [np.cos(end_hdg_override), np.sin(end_hdg_override)], dtype=float
             )
 
-        # Create B-spline directly from corrected points.  When the caller
-        # overrode start/end points (junction endpoint fidelity) the
-        # override point can be up to a few decimetres away from the second
-        # or second-to-last input point.  With the default weight mix
-        # (hard=80, soft=20) the LSQ solver trades ~10-20 cm of boundary
-        # error for better data fit, which re-introduces the gap we are
-        # trying to close.  Boost the hard-constraint weight enough to
-        # land well inside the 5 cm test tolerance without distorting the
-        # interior fit so much that the resulting reference line strays
-        # outside the corridor of the source lanelets — the geometric
-        # lanelet→road matcher (road_lanelet_geo_mapping) compares lanelet
-        # boundaries against the rendered road geometry and a too-aggressive
-        # weight (e.g. 1e6) shifts neighbouring lanelets to a different
-        # road in the matching, breaking conversion-vs-geo cross-validation.
-        # ``endpoint_pin_weight`` (1e4) gives sub-millimetre endpoint accuracy
-        # while keeping the interior within ~1 cm of the default-weight fit.
-        has_override = (
-            start_xyz_override is not None
-            or end_xyz_override is not None
-            or start_hdg_override is not None
-            or end_hdg_override is not None
-        )
-        spline_hard_weight: Optional[float] = (
-            DEFAULT_CONFIG.spline.endpoint_pin_weight if has_override else None
-        )
+        # Create B-spline directly from corrected points, with its ends
+        # pinned.  A road meets its neighbours only where its reference line
+        # lands on its boundary's ends (or on the junction phase's endpoint
+        # overrides, which can sit a few decimetres from the next input
+        # point).  With the default weight mix (hard=80, soft=20) the LSQ
+        # solver trades centimetres of endpoint error for a better data fit
+        # -- up to 10-20 cm at an override, and 7 cm at the end of a lanelet
+        # that turns within its own length (road 203 of nishishinjuku) -- and
+        # that error is a gap at the contact.  ``endpoint_pin_weight`` (1e4)
+        # gives sub-millimetre endpoint accuracy while keeping the interior
+        # within ~1 cm of the default-weight fit; a much larger weight (e.g.
+        # 1e6) distorts the interior enough that the geometric lanelet→road
+        # matcher (road_lanelet_geo_mapping) assigns neighbouring lanelets to
+        # a different road, breaking conversion-vs-geo cross-validation.
+        spline_hard_weight = DEFAULT_CONFIG.spline.endpoint_pin_weight
         centerline_2d = Splines(
             points_3d[:, :2],  # Use corrected XY points
             start_vel=start_vel,
