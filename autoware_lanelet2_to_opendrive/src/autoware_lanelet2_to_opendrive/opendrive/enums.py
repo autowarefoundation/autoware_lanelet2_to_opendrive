@@ -1,6 +1,7 @@
 """OpenDRIVE enum definitions."""
 
 from enum import Enum
+from typing import Optional
 
 
 class LaneType(Enum):
@@ -28,6 +29,19 @@ class LaneType(Enum):
     OFF_RAMP = "offRamp"
     ON_RAMP = "onRamp"
     CONNECTING_RAMP = "connectingRamp"
+
+    @classmethod
+    def of_subtype(cls, subtype: Optional[str]) -> "LaneType":
+        """The lane type of a lanelet with Lanelet2 ``subtype`` (``None``
+        when it has none): driving unless it is a walkway, shoulder or
+        bicycle lane."""
+        if subtype in ("walkway", "pedestrian_lane"):
+            return cls.SIDEWALK
+        if subtype == "road_shoulder":
+            return cls.SHOULDER
+        if subtype == "bicycle_lane":
+            return cls.BIKING
+        return cls.DRIVING
 
 
 class RoadMarkType(Enum):
