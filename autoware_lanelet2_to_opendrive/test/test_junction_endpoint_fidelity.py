@@ -111,7 +111,18 @@ def _evaluate_lane_inner_edge(
     section = section_elems[0]
     s_in_section = s_road - float(section.get("s", "0.0"))
 
+    # Lane 0 lies at the road's <laneOffset>, if it has one.
     t = 0.0
+    for offset_elem in lanes_elem.findall("laneOffset"):
+        if float(offset_elem.get("s", "0")) > s_road:
+            break
+        ds = s_road - float(offset_elem.get("s", "0"))
+        t = (
+            float(offset_elem.get("a", "0"))
+            + float(offset_elem.get("b", "0")) * ds
+            + float(offset_elem.get("c", "0")) * ds**2
+            + float(offset_elem.get("d", "0")) * ds**3
+        )
     if lane_id != 0:
         side_name = "left" if lane_id > 0 else "right"
         side_elem = section.find(side_name)

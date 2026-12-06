@@ -118,15 +118,33 @@ class SplineConstants:
             reference line is smoothed there until it stays under this
             limit, cutting that corner by decimetres.  Below 1 for a margin:
             the fitted spline rounds the smoothed points a little tighter.
-        lane_side_curvature_max_iterations: Most smoothing passes spent on
+        lane_side_curvature_max_iterations: Most passes of the smoothing
             keeping a reference line under ``max_lane_side_curvature_width``
-            (default 400); a line still over it after them is left as it is
-            and logged.
+            (default 400), each widening the window it smooths; a line still
+            over it after them is left as it is and logged.
         lane_side_curvature_fit_rounds: Most fits of a smoothed reference
             line (default 4).  The fitted spline rounds the smoothed points a
             little tighter than they bend; while it is still over
             ``max_lane_side_curvature_width`` the points are smoothed against
             a limit three quarters as large and fitted again.
+        lane_offset_sample_spacing: Spacing (m) along a smoothed reference
+            line at which its ``<laneOffset>`` and its lanes' widths are
+            measured along the line's normal (default 0.15).  Fine enough
+            that the cubic pieces through the samples follow a kerb corner
+            to a few centimetres.
+        lane_offset_fit_tolerance: Largest gap (m) left between those
+            samples and the cubic pieces written for them (default 0.01).
+            The pieces start a ``lane_offset_knot_spacing`` apart and gain a
+            knot at the worst sample until every sample is this close, so a
+            straight stretch takes a few pieces and a kerb corner many.
+        lane_offset_knot_spacing: Spacing (m) of the first knots of those
+            pieces (default 2.0).
+        lane_offset_end_blend_length: Length (m) over which a lane's width
+            measured along a smoothed line's normal is eased into its width
+            at the road's ends (default 2.0).  There it is the distance
+            between the bounds' end points, as on every other road, so the
+            junction phase meets the same lane edges; a normal at a slanted
+            end meets the far bound elsewhere.
     """
 
     speed_epsilon: float = 1e-12
@@ -152,6 +170,10 @@ class SplineConstants:
     max_lane_side_curvature_width: float = 0.8
     lane_side_curvature_max_iterations: int = 400
     lane_side_curvature_fit_rounds: int = 4
+    lane_offset_sample_spacing: float = 0.15
+    lane_offset_fit_tolerance: float = 0.01
+    lane_offset_knot_spacing: float = 2.0
+    lane_offset_end_blend_length: float = 2.0
 
 
 @dataclass(frozen=True)
