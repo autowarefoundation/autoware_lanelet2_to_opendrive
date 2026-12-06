@@ -90,6 +90,8 @@ class LaneSection:
         start_hdg_override: Optional[float] = None,
         end_hdg_override: Optional[float] = None,
         reference_line: Optional[ReferenceLine] = None,
+        start_far_xyz_override: Optional[Tuple[float, float, float]] = None,
+        end_far_xyz_override: Optional[Tuple[float, float, float]] = None,
     ) -> "LaneSection":
         """
         Construct a LaneSection from a group of Lanelet2 lanelets.
@@ -216,6 +218,8 @@ class LaneSection:
                 anchor_start_override=(start_xyz_override if is_outermost else None),
                 anchor_end_override=(end_xyz_override if is_outermost else None),
                 offset=offset,
+                far_start_override=(start_far_xyz_override if is_outermost else None),
+                far_end_override=(end_far_xyz_override if is_outermost else None),
             )
             if is_lht:
                 lane_section._add_left_lane(lane)

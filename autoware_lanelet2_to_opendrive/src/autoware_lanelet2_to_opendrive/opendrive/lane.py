@@ -210,6 +210,8 @@ class Lane:
         anchor_start_override: Optional[Tuple[float, float, float]] = None,
         anchor_end_override: Optional[Tuple[float, float, float]] = None,
         offset: CoordinateOffset = CoordinateOffset(),
+        far_start_override: Optional[Tuple[float, float, float]] = None,
+        far_end_override: Optional[Tuple[float, float, float]] = None,
     ) -> "Lane":
         """
         Construct a Lane from a Lanelet2 lanelet.
@@ -235,6 +237,11 @@ class Lane:
                 boundary's last point, used analogously for the s=length end.
             offset: Coordinate offset to subtract from extracted boundary
                 points during width estimation. Defaults to a zero offset.
+            far_start_override: Optional (x, y, z) override for the far
+                (non-anchor) boundary's first point: the linked regular
+                road's far edge of the lane, so width(0) is that lane's width
+                at the contact.  Set alongside ``anchor_start_override``.
+            far_end_override: The s=length counterpart.
 
         Returns:
             Lane instance constructed from the lanelet
@@ -304,6 +311,8 @@ class Lane:
                 anchor_start_override=anchor_start_override,
                 anchor_end_override=anchor_end_override,
                 offset=offset,
+                far_start_override=far_start_override,
+                far_end_override=far_end_override,
             )
         else:
             # Fallback to old behavior (for backward compatibility)
