@@ -91,10 +91,6 @@ def _lane_side_curvature_times_width(spline) -> float:
     return worst
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="reference line follows a kerb corner tighter than the road is wide",
-)
 def test_a_kerb_corner_does_not_fold_the_far_border():
     """The reference line cuts the corner rather than bend towards the lane
     more tightly than the lane is wide."""
@@ -119,3 +115,16 @@ def test_a_bend_wider_than_the_road_is_followed():
     for s in np.linspace(0.0, spline.total_length, 101):
         x, y = spline.evaluate(s)[:2]
         assert math.hypot(x, y - centre_y) == pytest.approx(radius, abs=0.02)
+
+
+def test_a_short_road_much_wider_than_long_is_capped():
+    """The smoothing window -- the road's width either side of a violation --
+    may span more points than the line has (nishishinjuku groups 5, 6, 53,
+    ...: their roads failed to build)."""
+    width = 12.0
+    left = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (2.2, 1.0), (3.0, 1.0), (4.0, 1.0)]
+    right = [(float(x), -width) for x in np.linspace(0.0, 4.0, 5)]
+
+    spline = _reference(left, right)
+
+    assert spline.total_length > 0.0

@@ -208,6 +208,152 @@ def resample_points_3d(points_3d: np.ndarray, spacing: float) -> np.ndarray:
     return np.concatenate(pieces, axis=0)
 
 
+def _distances_to_polyline(
+    points_xy: np.ndarray, polyline_xy: np.ndarray
+) -> np.ndarray:
+    """Distance (m) from each of *points_xy* to the polyline *polyline_xy*."""
+    starts = polyline_xy[:-1][np.newaxis]
+    segments = (polyline_xy[1:] - polyline_xy[:-1])[np.newaxis]
+    lengths_sq = np.maximum(
+        np.sum(segments**2, axis=2), DEFAULT_CONFIG.geometry.epsilon
+    )
+    rel = points_xy[:, np.newaxis] - starts
+    t = np.clip(np.sum(rel * segments, axis=2) / lengths_sq, 0.0, 1.0)
+    nearest = starts + t[..., np.newaxis] * segments
+    return np.min(np.linalg.norm(points_xy[:, np.newaxis] - nearest, axis=2), axis=1)
+
+
+def _lane_side_curvature_width(
+    points_xy: np.ndarray, far_xy: np.ndarray, lane_side: float
+) -> np.ndarray:
+    """Curvature towards the lanes times the road's width at each interior
+    vertex of the polyline *points_xy* (0 at its ends).
+
+    The curvature is the vertex's turning angle over the mean length of its
+    two segments, positive turning towards *lane_side* (+1: the lanes lie to
+    the left, -1: to the right); the width is the distance to the far border
+    *far_xy*.  Over 1 a border drawn as ``reference + t * normal`` folds.
+    """
+    products = np.zeros(len(points_xy))
+    if len(points_xy) < 3 or len(far_xy) < 2:
+        return products
+    before = points_xy[1:-1] - points_xy[:-2]
+    after = points_xy[2:] - points_xy[1:-1]
+    turn = np.arctan2(
+        before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0],
+        np.sum(before * after, axis=1),
+    )
+    spacing = 0.5 * (np.linalg.norm(before, axis=1) + np.linalg.norm(after, axis=1))
+    curvature = turn / np.maximum(spacing, DEFAULT_CONFIG.geometry.epsilon)
+    widths = _distances_to_polyline(points_xy[1:-1], far_xy)
+    products[1:-1] = lane_side * curvature * widths
+    return products
+
+
+def _cap_lane_side_curvature(
+    points_xy: np.ndarray,
+    far_xy: np.ndarray,
+    lane_side: float,
+    start_dir: np.ndarray,
+    end_dir: np.ndarray,
+    limit: float,
+) -> Optional[np.ndarray]:
+    """*points_xy* smoothed where they bend towards the lanes more tightly
+    than the road is wide, or ``None`` where they do not.
+
+    OpenDRIVE draws a border ``t`` from the reference line as
+    ``reference + t * normal``: where the line bends towards the lanes with
+    a radius under ``t`` that border runs backwards, a hook.  The bound the
+    reference line follows can bend that tightly while the lane does not (a
+    kerb corner in it, the far bound smooth), and so can the line's last
+    metre, turning to the direction its end is held to (*start_dir*,
+    *end_dir*: the end edge's or the neighbouring road's) from a bound that
+    leaves at another.
+
+    Wherever curvature towards the lanes times the distance to the far
+    border *far_xy* passes *limit*,
+    the vertices around it (as far either side as the road is wide) take a
+    fourth-order smoothing step, until none passes it: the line cuts the
+    corner, spreading the turn along itself.  A ghost point beyond each end,
+    along its held direction, takes part in the steps without moving, and
+    the end points do not move either, so the road still meets its
+    neighbours where and how it did.
+    """
+    if len(points_xy) < 3:
+        return None
+    eps = DEFAULT_CONFIG.geometry.epsilon
+    spacing = float(np.mean(np.linalg.norm(np.diff(points_xy, axis=0), axis=1)))
+    start_unit = np.asarray(start_dir, dtype=float)
+    start_unit = start_unit / max(float(np.linalg.norm(start_unit)), eps)
+    end_unit = np.asarray(end_dir, dtype=float)
+    end_unit = end_unit / max(float(np.linalg.norm(end_unit)), eps)
+    # Two ghosts a side: the fourth-order stencil reaches two points out.
+    extended = np.vstack(
+        [
+            points_xy[0] - 2.0 * spacing * start_unit,
+            points_xy[0] - spacing * start_unit,
+            points_xy,
+            points_xy[-1] + spacing * end_unit,
+            points_xy[-1] + 2.0 * spacing * end_unit,
+        ]
+    ).astype(float)
+    # The first and last real points are 2 and -3; the end vertices count.
+    products = _lane_side_curvature_width(extended[1:-1], far_xy, lane_side)
+    if not np.any(products > limit):
+        return None
+    fixed = np.zeros(len(extended), dtype=bool)
+    fixed[:3] = fixed[-3:] = True
+    for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_max_iterations):
+        over = np.zeros(len(extended), dtype=bool)
+        over[1:-1] = products > limit
+        if not np.any(over):
+            break
+        reach = int(
+            math.ceil(
+                float(np.max(_distances_to_polyline(extended[over], far_xy)))
+                / max(spacing, eps)
+            )
+        )
+        # np.convolve's "same" output takes the longer input's length: keep
+        # the window no longer than the line.
+        reach = min(reach, (len(extended) - 1) // 2)
+        moving = (np.convolve(over, np.ones(2 * reach + 1), mode="same") > 0) & ~fixed
+        biharmonic = np.zeros_like(extended)
+        biharmonic[2:-2] = (
+            extended[:-4]
+            - 4.0 * extended[1:-3]
+            + 6.0 * extended[2:-2]
+            - 4.0 * extended[3:-1]
+            + extended[4:]
+        )
+        # 1/16 keeps the explicit step stable (it must stay under 1/8).
+        extended[moving] -= biharmonic[moving] / 16.0
+        products = _lane_side_curvature_width(extended[1:-1], far_xy, lane_side)
+    else:
+        logger.debug(
+            "Reference line still bends towards its lanes more tightly than "
+            "they are wide after %d smoothing passes (curvature x width %.2f)",
+            DEFAULT_CONFIG.spline.lane_side_curvature_max_iterations,
+            float(np.max(products)),
+        )
+    return extended[2:-2]
+
+
+def _spline_lane_side_curvature_width(
+    spline: Splines, far_xy: np.ndarray, lane_side: float
+) -> float:
+    """The largest curvature towards the lanes times the distance to the far
+    border *far_xy* along the fitted *spline*, sampled every 10 cm."""
+    count = max(3, int(math.ceil(spline.total_length / 0.1)) + 1)
+    samples = np.linspace(0.0, spline.total_length, count)
+    points = np.array([spline.evaluate(s)[:2] for s in samples])
+    first = np.array([spline.evaluate(s, derivative=1)[:2] for s in samples])
+    second = np.array([spline.evaluate(s, derivative=2)[:2] for s in samples])
+    speed = np.maximum(np.linalg.norm(first, axis=1), DEFAULT_CONFIG.geometry.epsilon)
+    curvature = (first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]) / speed**3
+    return float(np.max(lane_side * curvature * _distances_to_polyline(points, far_xy)))
+
+
 class ReferenceLine:
     """
     OpenDRIVE reference line representation.
@@ -515,28 +661,62 @@ class ReferenceLine:
                 [np.cos(end_hdg_override), np.sin(end_hdg_override)], dtype=float
             )
 
-        # Create B-spline directly from corrected points, with its ends
-        # pinned.  A road meets its neighbours only where its reference line
-        # lands on its boundary's ends (or on the junction phase's endpoint
-        # overrides, which can sit a few decimetres from the next input
-        # point).  With the default weight mix (hard=80, soft=20) the LSQ
-        # solver trades centimetres of endpoint error for a better data fit
-        # -- up to 10-20 cm at an override, and 7 cm at the end of a lanelet
-        # that turns within its own length (road 203 of nishishinjuku) -- and
-        # that error is a gap at the contact.  ``endpoint_pin_weight`` (1e4)
-        # gives sub-millimetre endpoint accuracy while keeping the interior
-        # within ~1 cm of the default-weight fit; a much larger weight (e.g.
-        # 1e6) distorts the interior enough that the geometric lanelet→road
-        # matcher (road_lanelet_geo_mapping) assigns neighbouring lanelets to
-        # a different road, breaking conversion-vs-geo cross-validation.
-        spline_hard_weight = DEFAULT_CONFIG.spline.endpoint_pin_weight
-        centerline_2d = Splines(
-            points_3d[:, :2],  # Use corrected XY points
-            start_vel=start_vel,
-            end_vel=end_vel,
-            num_control_points=None,
-            hard_constraint_weight=spline_hard_weight,
+        # Keep every border from folding: where the line would bend towards
+        # the lanes more tightly than the road is wide (a kerb corner in the
+        # bound, or its end turning to the direction it is held to), it cuts
+        # the corner.  The far border is the outermost lanelet's far bound;
+        # the lanes lie right of the line in RHT, left in LHT.  The fitted
+        # spline rounds the smoothed points a little tighter than they bend,
+        # so it is checked itself and, while over the limit, the points are
+        # smoothed against a tighter one (a few rounds at most).
+        far_bound = (
+            sorted_lanelets[-1].rightBound
+            if traffic_rule_normalized == "RHT"
+            else sorted_lanelets[0].leftBound
         )
+        far_xy = extract_points_3d(far_bound, offset=offset)[:, :2]
+        lane_side = -1.0 if traffic_rule_normalized == "RHT" else 1.0
+        limit = DEFAULT_CONFIG.spline.max_lane_side_curvature_width
+        target = limit
+        fit_points = points_3d
+        for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_fit_rounds):
+            capped_xy = _cap_lane_side_curvature(
+                points_3d[:, :2], far_xy, lane_side, start_vel, end_vel, target
+            )
+            if capped_xy is not None:
+                fit_points = points_3d.copy()
+                fit_points[:, :2] = capped_xy
+
+            # Create B-spline directly from corrected points, with its ends
+            # pinned.  A road meets its neighbours only where its reference
+            # line lands on its boundary's ends (or on the junction phase's
+            # endpoint overrides, which can sit a few decimetres from the
+            # next input point).  With the default weight mix (hard=80,
+            # soft=20) the LSQ solver trades centimetres of endpoint error
+            # for a better data fit -- up to 10-20 cm at an override, and
+            # 7 cm at the end of a lanelet that turns within its own length
+            # (road 203 of nishishinjuku) -- and that error is a gap at the
+            # contact.  ``endpoint_pin_weight`` (1e4) gives sub-millimetre
+            # endpoint accuracy while keeping the interior within ~1 cm of
+            # the default-weight fit; a much larger weight (e.g. 1e6)
+            # distorts the interior enough that the geometric lanelet→road
+            # matcher (road_lanelet_geo_mapping) assigns neighbouring
+            # lanelets to a different road, breaking conversion-vs-geo
+            # cross-validation.
+            centerline_2d = Splines(
+                fit_points[:, :2],  # Use corrected XY points
+                start_vel=start_vel,
+                end_vel=end_vel,
+                num_control_points=None,
+                hard_constraint_weight=DEFAULT_CONFIG.spline.endpoint_pin_weight,
+            )
+            if capped_xy is None or (
+                _spline_lane_side_curvature_width(centerline_2d, far_xy, lane_side)
+                <= limit
+            ):
+                break
+            target *= 0.75
+        points_3d = fit_points
 
         # Generate height_spline: mapping from XY arc length (s) to relative elevation (z)
         # Use the original point Z-coordinates directly (no 3D spline sampling needed)
