@@ -117,19 +117,7 @@ def _distance_to_polyline(
     return best
 
 
-@pytest.mark.parametrize(
-    "subtype",
-    [
-        "road",
-        pytest.param(
-            "walkway",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="a road with no driving lane gets no <laneOffset>: the spline cuts its kerb by 0.23 m",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("subtype", ["road", "walkway"])
 @pytest.mark.parametrize("traffic_rule", ["RHT", "LHT"])
 def test_the_lane_borders_stay_on_the_bounds(traffic_rule, subtype):
     """A sidewalk too: its borders are drawn the same way, and a folded one

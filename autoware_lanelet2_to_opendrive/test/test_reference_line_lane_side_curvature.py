@@ -128,22 +128,3 @@ def test_a_short_road_much_wider_than_long_is_capped():
     spline = _reference(left, right)
 
     assert spline.total_length > 0.0
-
-
-def test_a_sidewalk_keeps_its_kerb():
-    """A road with no driving lane is not smoothed: the cap keeps lane
-    borders from folding for the vehicles' sake (and CommonRoad's frames),
-    and moving a sidewalk's bound moves its kerb off the road's edge."""
-    lanelet_map, lanelet = _lanelet(_kerb_corner(), _straight_right_bound())
-    lanelet.attributes["subtype"] = "walkway"
-    spline = ReferenceLine.construct_from_lanelet_groups(
-        lanelet_map, [lanelet], traffic_rule="RHT"
-    ).centerline_2d
-
-    # The corner is not cut: the fitted B-spline alone rounds the 1.5 m step
-    # by about 0.27 m (it did so before the cap existed), the cap by 0.6 m.
-    nearest = min(
-        math.hypot(*(np.asarray(spline.evaluate(s)[:2]) - (10.5, 1.5)))
-        for s in np.linspace(0.0, spline.total_length, 2001)
-    )
-    assert nearest < 0.3

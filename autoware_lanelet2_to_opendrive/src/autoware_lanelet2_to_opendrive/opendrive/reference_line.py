@@ -794,23 +794,13 @@ class ReferenceLine:
         # Keep every border from folding: where the line would bend towards
         # the lanes more tightly than the road is wide (a kerb corner in the
         # bound, or its end turning to the direction it is held to), it runs
-        # smoother than the bound, and a <laneOffset> keeps the lanes on it.  The far border is the outermost lanelet's far bound;
-        # the lanes lie right of the line in RHT, left in LHT.  The fitted
+        # smoother than the bound, and a <laneOffset> keeps the lanes on it.
+        # The far border is the outermost lanelet's far bound; the lanes lie
+        # right of the line in RHT, left in LHT.  The fitted
         # spline rounds the smoothed points a little tighter than they bend,
         # so it is checked itself and, while over the limit, the points are
-        # smoothed against a tighter one (a few rounds at most).  A road with
-        # no driving lane (a sidewalk, a shoulder) is left as drawn: the cap
-        # is for the vehicles' lanes, and smoothing a sidewalk's bound moves
-        # its kerb off the road's edge.
-        has_driving_lane = any(
-            LaneType.of_subtype(
-                lanelet.attributes["subtype"]
-                if "subtype" in lanelet.attributes
-                else None
-            )
-            == LaneType.DRIVING
-            for lanelet in sorted_lanelets
-        )
+        # smoothed against a tighter one (a few rounds at most).  Sidewalks
+        # and shoulders too: their borders are drawn the same way.
         far_bound = (
             sorted_lanelets[-1].rightBound
             if traffic_rule_normalized == "RHT"
@@ -829,12 +819,8 @@ class ReferenceLine:
         )
         best_fit: Optional[Tuple[float, Splines, np.ndarray]] = None
         for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_fit_rounds):
-            capped_xy = (
-                _cap_lane_side_curvature(
-                    dense_points[:, :2], far_xy, lane_side, start_vel, end_vel, target
-                )
-                if has_driving_lane
-                else None
+            capped_xy = _cap_lane_side_curvature(
+                dense_points[:, :2], far_xy, lane_side, start_vel, end_vel, target
             )
             if capped_xy is not None:
                 fit_points = dense_points.copy()
