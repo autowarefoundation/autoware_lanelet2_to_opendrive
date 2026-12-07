@@ -44,12 +44,12 @@ def _straight(y: float) -> List[Tuple[float, float]]:
     return [(float(x), y) for x in np.linspace(0.0, 20.0, 21)]
 
 
-def _road(traffic_rule: str):
+def _road(traffic_rule: str, subtype: str = "road"):
     """A one-lane road whose reference bound has a kerb corner.
 
     RHT: the reference is the lanelet's left bound and the lane lies right of
     it.  LHT: the mirror image -- the reference is its right bound, the lane
-    lies left of it."""
+    lies left of it.  *subtype* is the lanelet's."""
     sign = 1.0 if traffic_rule == "RHT" else -1.0
     kerb = [(x, sign * y) for x, y in _kerb_corner()]
     other = _straight(-sign * ROAD_WIDTH_M)
@@ -62,6 +62,7 @@ def _road(traffic_rule: str):
         [lanelet2.core.Point3d(1000 + i, x, y, 0.0) for i, (x, y) in enumerate(right)],
     )
     lanelet = lanelet2.core.Lanelet(1, left_ls, right_ls)
+    lanelet.attributes["subtype"] = subtype
     lanelet_map = lanelet2.core.LaneletMap()
     lanelet_map.add(lanelet)
     road = Road.construct_from_lanelet_groups(
@@ -116,9 +117,24 @@ def _distance_to_polyline(
     return best
 
 
+@pytest.mark.parametrize(
+    "subtype",
+    [
+        "road",
+        pytest.param(
+            "walkway",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="a road with no driving lane gets no <laneOffset>: the spline cuts its kerb by 0.23 m",
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("traffic_rule", ["RHT", "LHT"])
-def test_the_lane_borders_stay_on_the_bounds(traffic_rule):
-    road, kerb, other = _road(traffic_rule)
+def test_the_lane_borders_stay_on_the_bounds(traffic_rule, subtype):
+    """A sidewalk too: its borders are drawn the same way, and a folded one
+    is as broken for CommonRoad's frames and the simulators as a road's."""
+    road, kerb, other = _road(traffic_rule, subtype)
     inner, outer = _borders(road, traffic_rule)
 
     # The inner border runs along the kerb, corner included ...
