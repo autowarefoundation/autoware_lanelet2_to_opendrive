@@ -130,10 +130,6 @@ def _slanted_straight_road(slant_deg: float):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the end-turn measure smooths a road whose spline never folds: 13 laneOffset records",
-)
 def test_a_road_whose_spline_does_not_fold_is_left_on_its_bound():
     """Only a line that would fold is smoothed: one held a few degrees off its
     bound keeps running along it, with no ``<laneOffset>`` and its few

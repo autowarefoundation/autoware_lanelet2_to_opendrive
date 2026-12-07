@@ -817,8 +817,33 @@ class ReferenceLine:
         dense_points = resample_points_3d(
             points_3d, DEFAULT_CONFIG.spline.lane_side_curvature_spacing
         )
-        best_fit: Optional[Tuple[float, Splines, np.ndarray]] = None
-        for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_fit_rounds):
+        # Only a line that would fold is smoothed: the cap measures a
+        # polyline, whose turn at a held end it counts as if the spline made
+        # it within a vertex, so a line held a degree or two off its bound
+        # would be smoothed (and given a <laneOffset>) for nothing.
+        centerline_2d = Splines(
+            points_3d[:, :2],
+            start_vel=start_vel,
+            end_vel=end_vel,
+            num_control_points=None,
+            hard_constraint_weight=DEFAULT_CONFIG.spline.endpoint_pin_weight,
+        )
+        plain_product = _spline_lane_side_curvature_width(
+            centerline_2d, far_xy, lane_side, points_3d[:, :2]
+        )
+        rounds = (
+            DEFAULT_CONFIG.spline.lane_side_curvature_fit_rounds
+            if plain_product > limit
+            else 0
+        )
+        # The line as drawn is the first candidate: smoothing that bends no
+        # less is not kept.
+        best_fit: Optional[Tuple[float, Splines, np.ndarray]] = (
+            plain_product,
+            centerline_2d,
+            points_3d,
+        )
+        for _ in range(rounds):
             capped_xy = _cap_lane_side_curvature(
                 dense_points[:, :2], far_xy, lane_side, start_vel, end_vel, target
             )
