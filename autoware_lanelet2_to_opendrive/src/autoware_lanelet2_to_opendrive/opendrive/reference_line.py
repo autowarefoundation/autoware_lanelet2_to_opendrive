@@ -208,10 +208,8 @@ def resample_points_3d(points_3d: np.ndarray, spacing: float) -> np.ndarray:
     return np.concatenate(pieces, axis=0)
 
 
-def _distances_to_polyline(
-    points_xy: np.ndarray, polyline_xy: np.ndarray
-) -> np.ndarray:
-    """Distance (m) from each of *points_xy* to the polyline *polyline_xy*."""
+def _nearest_on_polyline(points_xy: np.ndarray, polyline_xy: np.ndarray) -> np.ndarray:
+    """The point of the polyline *polyline_xy* nearest each of *points_xy*."""
     starts = polyline_xy[:-1][np.newaxis]
     segments = (polyline_xy[1:] - polyline_xy[:-1])[np.newaxis]
     lengths_sq = np.maximum(
@@ -220,11 +218,55 @@ def _distances_to_polyline(
     rel = points_xy[:, np.newaxis] - starts
     t = np.clip(np.sum(rel * segments, axis=2) / lengths_sq, 0.0, 1.0)
     nearest = starts + t[..., np.newaxis] * segments
-    return np.min(np.linalg.norm(points_xy[:, np.newaxis] - nearest, axis=2), axis=1)
+    closest = np.argmin(
+        np.linalg.norm(points_xy[:, np.newaxis] - nearest, axis=2), axis=1
+    )
+    return nearest[np.arange(len(points_xy)), closest]
+
+
+def _distances_to_polyline(
+    points_xy: np.ndarray, polyline_xy: np.ndarray
+) -> np.ndarray:
+    """Distance (m) from each of *points_xy* to the polyline *polyline_xy*."""
+    return np.linalg.norm(
+        points_xy - _nearest_on_polyline(points_xy, polyline_xy), axis=1
+    )
+
+
+def _fold_products(
+    points_xy: np.ndarray,
+    tangents: np.ndarray,
+    curvature: np.ndarray,
+    far_xy: np.ndarray,
+    lane_side: float,
+    near_xy: Optional[np.ndarray],
+) -> np.ndarray:
+    """Curvature times offset for the border that folds first at each point.
+
+    The far border lies towards the lanes, so turning towards them folds it.
+    Where the line has moved into the lanes, the near border -- the bound
+    *near_xy* the lanes start from, kept by the road's ``<laneOffset>`` --
+    lies the other way, and turning away from the lanes folds it.
+    """
+    towards = lane_side * curvature
+    products = towards * _distances_to_polyline(points_xy, far_xy)
+    if near_xy is None or len(near_xy) < 2:
+        return products
+    nearest = _nearest_on_polyline(points_xy, near_xy)
+    rel = nearest - points_xy
+    # Positive where the near bound lies away from the lanes.
+    away = -lane_side * (tangents[:, 0] * rel[:, 1] - tangents[:, 1] * rel[:, 0])
+    away = away / np.maximum(
+        np.linalg.norm(tangents, axis=1), DEFAULT_CONFIG.geometry.epsilon
+    )
+    return np.maximum(products, -towards * np.maximum(away, 0.0))
 
 
 def _lane_side_curvature_width(
-    points_xy: np.ndarray, far_xy: np.ndarray, lane_side: float
+    points_xy: np.ndarray,
+    far_xy: np.ndarray,
+    lane_side: float,
+    near_xy: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Curvature towards the lanes times the road's width at each interior
     vertex of the polyline *points_xy* (0 at its ends).
@@ -233,6 +275,9 @@ def _lane_side_curvature_width(
     two segments, positive turning towards *lane_side* (+1: the lanes lie to
     the left, -1: to the right); the width is the distance to the far border
     *far_xy*.  Over 1 a border drawn as ``reference + t * normal`` folds.
+    With *near_xy*, the bound the lanes start from, a vertex turning away
+    from the lanes where that bound lies away from them counts too
+    (``_fold_products``).
     """
     products = np.zeros(len(points_xy))
     if len(points_xy) < 3 or len(far_xy) < 2:
@@ -245,8 +290,9 @@ def _lane_side_curvature_width(
     )
     spacing = 0.5 * (np.linalg.norm(before, axis=1) + np.linalg.norm(after, axis=1))
     curvature = turn / np.maximum(spacing, DEFAULT_CONFIG.geometry.epsilon)
-    widths = _distances_to_polyline(points_xy[1:-1], far_xy)
-    products[1:-1] = lane_side * curvature * widths
+    products[1:-1] = _fold_products(
+        points_xy[1:-1], before + after, curvature, far_xy, lane_side, near_xy
+    )
     return products
 
 
@@ -300,8 +346,43 @@ def _cap_lane_side_curvature(
             points_xy[-1] + 2.0 * spacing * end_unit,
         ]
     ).astype(float)
-    # The first and last real points are 2 and -3; the end vertices count.
-    products = _lane_side_curvature_width(original[1:-1], far_xy, lane_side)
+    # The lanes start from the bound the points are drawn along.
+    near_xy = np.asarray(points_xy, dtype=float)
+
+    def measure(points: np.ndarray) -> np.ndarray:
+        # The first and last real points are 2 and -3; the end vertices
+        # count.  A curve leaving an end along its held direction makes the
+        # turn there within half the first segment, not the whole of it: the
+        # spline fitted through the points bends about twice as tightly at
+        # the end vertex as its turn over the spacing says.  And it cannot
+        # turn there at all, away from the lanes or towards them: it
+        # overshoots, and the S it draws to come back bends towards the
+        # lanes.  (Not where the bound leaves its end far off the held
+        # direction -- the end edge cut along the lane: spreading that turn
+        # would sweep the line across the lanes.)
+        interior = points[1:-1]
+        values = _lane_side_curvature_width(interior, far_xy, lane_side, near_xy)
+        towards = _lane_side_curvature_width(interior, far_xy, lane_side)
+        for index, either_way in ((1, start_either_way), (-2, end_either_way)):
+            values[index] = 2.0 * (abs(towards[index]) if either_way else values[index])
+        return values
+
+    def turn_angle(held: np.ndarray, leaving: np.ndarray) -> float:
+        return abs(
+            math.atan2(
+                held[0] * leaving[1] - held[1] * leaving[0], float(held @ leaving)
+            )
+        )
+
+    heading_limit = DEFAULT_CONFIG.spline.lane_side_curvature_max_end_turn_rad
+    start_either_way = (
+        turn_angle(start_unit, points_xy[1] - points_xy[0]) <= heading_limit
+    )
+    end_either_way = (
+        turn_angle(end_unit, points_xy[-1] - points_xy[-2]) <= heading_limit
+    )
+
+    products = measure(original)
     if not np.any(products > limit):
         return None
     fixed = np.zeros(len(original), dtype=bool)
@@ -320,6 +401,10 @@ def _cap_lane_side_curvature(
         return grown
 
     window = np.zeros(count, dtype=bool)
+    # One weight per second difference (row k bends vertex k + 1, whose
+    # product is ``products[k]``).
+    weights = np.ones(count - 2)
+    max_weight_step = DEFAULT_CONFIG.spline.lane_side_curvature_max_weight_step
     smoothed = original
     scale = 1
     for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_max_iterations):
@@ -335,19 +420,28 @@ def _cap_lane_side_curvature(
         )
         grown = (window | dilate(over, reach * scale)) & ~fixed
         if np.array_equal(grown, window):
-            if np.all(window | fixed):
-                break
-            scale *= 2
-            continue
+            if not np.all(window | fixed):
+                scale *= 2
+                continue
+            # The whole line is free and still passes the limit: the least
+            # squares put the turn where it is cheapest to bend, often in
+            # the metre next to a held end.  Weigh the second differences
+            # that pass it more, so the turn moves to where the road has
+            # room for it.
+            passing = products > limit
+            weights[passing] *= np.minimum(
+                (products[passing] / limit) ** 2, max_weight_step
+            )
         window = grown
         smoothed = original.copy()
+        root_weights = np.sqrt(weights)[:, None]
         solution, *_ = np.linalg.lstsq(
-            second_difference[:, window],
-            -second_difference[:, ~window] @ original[~window],
+            root_weights * second_difference[:, window],
+            -(root_weights * second_difference[:, ~window]) @ original[~window],
             rcond=None,
         )
         smoothed[window] = solution
-        products = _lane_side_curvature_width(smoothed[1:-1], far_xy, lane_side)
+        products = measure(smoothed)
     if np.any(products > limit):
         logger.debug(
             "Reference line still bends towards its lanes more tightly than "
@@ -358,10 +452,15 @@ def _cap_lane_side_curvature(
 
 
 def _spline_lane_side_curvature_width(
-    spline: Splines, far_xy: np.ndarray, lane_side: float
+    spline: Splines,
+    far_xy: np.ndarray,
+    lane_side: float,
+    near_xy: Optional[np.ndarray] = None,
 ) -> float:
     """The largest curvature towards the lanes times the distance to the far
-    border *far_xy* along the fitted *spline*, sampled every 10 cm."""
+    border *far_xy* along the fitted *spline*, sampled every 10 cm (and,
+    with *near_xy*, turning away from them times the distance to that bound;
+    ``_fold_products``)."""
     count = max(3, int(math.ceil(spline.total_length / 0.1)) + 1)
     samples = np.linspace(0.0, spline.total_length, count)
     points = np.array([spline.evaluate(s)[:2] for s in samples])
@@ -369,7 +468,9 @@ def _spline_lane_side_curvature_width(
     second = np.array([spline.evaluate(s, derivative=2)[:2] for s in samples])
     speed = np.maximum(np.linalg.norm(first, axis=1), DEFAULT_CONFIG.geometry.epsilon)
     curvature = (first[:, 0] * second[:, 1] - first[:, 1] * second[:, 0]) / speed**3
-    return float(np.max(lane_side * curvature * _distances_to_polyline(points, far_xy)))
+    return float(
+        np.max(_fold_products(points, first, curvature, far_xy, lane_side, near_xy))
+    )
 
 
 class ReferenceLine:
@@ -693,23 +794,13 @@ class ReferenceLine:
         # Keep every border from folding: where the line would bend towards
         # the lanes more tightly than the road is wide (a kerb corner in the
         # bound, or its end turning to the direction it is held to), it runs
-        # smoother than the bound, and a <laneOffset> keeps the lanes on it.  The far border is the outermost lanelet's far bound;
-        # the lanes lie right of the line in RHT, left in LHT.  The fitted
+        # smoother than the bound, and a <laneOffset> keeps the lanes on it.
+        # The far border is the outermost lanelet's far bound; the lanes lie
+        # right of the line in RHT, left in LHT.  The fitted
         # spline rounds the smoothed points a little tighter than they bend,
         # so it is checked itself and, while over the limit, the points are
-        # smoothed against a tighter one (a few rounds at most).  A road with
-        # no driving lane (a sidewalk, a shoulder) is left as drawn: the cap
-        # is for the vehicles' lanes, and smoothing a sidewalk's bound moves
-        # its kerb off the road's edge.
-        has_driving_lane = any(
-            LaneType.of_subtype(
-                lanelet.attributes["subtype"]
-                if "subtype" in lanelet.attributes
-                else None
-            )
-            == LaneType.DRIVING
-            for lanelet in sorted_lanelets
-        )
+        # smoothed against a tighter one (a few rounds at most).  Sidewalks
+        # and shoulders too: their borders are drawn the same way.
         far_bound = (
             sorted_lanelets[-1].rightBound
             if traffic_rule_normalized == "RHT"
@@ -720,16 +811,19 @@ class ReferenceLine:
         limit = DEFAULT_CONFIG.spline.max_lane_side_curvature_width
         target = limit
         fit_points = points_3d
+        # The bound's vertices can lie a metre apart: too coarse to spread a
+        # turn over, and a spline fitted through so few rounds it tighter.
+        # A smoothed line is drawn through vertices closer together.
+        dense_points = resample_points_3d(
+            points_3d, DEFAULT_CONFIG.spline.lane_side_curvature_spacing
+        )
+        best_fit: Optional[Tuple[float, Splines, np.ndarray]] = None
         for _ in range(DEFAULT_CONFIG.spline.lane_side_curvature_fit_rounds):
-            capped_xy = (
-                _cap_lane_side_curvature(
-                    points_3d[:, :2], far_xy, lane_side, start_vel, end_vel, target
-                )
-                if has_driving_lane
-                else None
+            capped_xy = _cap_lane_side_curvature(
+                dense_points[:, :2], far_xy, lane_side, start_vel, end_vel, target
             )
             if capped_xy is not None:
-                fit_points = points_3d.copy()
+                fit_points = dense_points.copy()
                 fit_points[:, :2] = capped_xy
 
             # Create B-spline directly from corrected points, with its ends
@@ -755,12 +849,20 @@ class ReferenceLine:
                 num_control_points=None,
                 hard_constraint_weight=DEFAULT_CONFIG.spline.endpoint_pin_weight,
             )
-            if capped_xy is None or (
-                _spline_lane_side_curvature_width(centerline_2d, far_xy, lane_side)
-                <= limit
-            ):
+            if capped_xy is None:
+                break
+            product = _spline_lane_side_curvature_width(
+                centerline_2d, far_xy, lane_side, dense_points[:, :2]
+            )
+            if best_fit is None or product < best_fit[0]:
+                best_fit = (product, centerline_2d, fit_points)
+            if product <= limit:
                 break
             target *= 0.75
+        # A tighter target the line cannot reach (its ends held) can leave
+        # it worse than a looser one did: keep the round that bent least.
+        if best_fit is not None:
+            _, centerline_2d, fit_points = best_fit
         # A smoothed line no longer runs along the bound its lanes start
         # from: the road carries a <laneOffset> back to that bound, and its
         # lanes' widths are measured along the line's normal, so the borders
