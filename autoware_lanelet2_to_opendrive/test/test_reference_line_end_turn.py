@@ -96,10 +96,6 @@ def worst_fold(road, traffic_rule: str) -> float:
     return float(max(np.max(curvature * inner), np.max(curvature * outer)))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the smoothing piles the turn into the line's first metre: curvature x width 2.6",
-)
 @pytest.mark.parametrize("traffic_rule", ["RHT", "LHT"])
 def test_a_bound_leaving_its_end_edge_at_an_angle_does_not_fold_the_road(
     traffic_rule,

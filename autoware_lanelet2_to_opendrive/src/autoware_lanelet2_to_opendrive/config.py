@@ -5,6 +5,7 @@ throughout the Lanelet2 to OpenDRIVE conversion process. All constants are
 organized into logical dataclasses for easy access and modification.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -127,6 +128,24 @@ class SplineConstants:
             little tighter than they bend; while it is still over
             ``max_lane_side_curvature_width`` the points are smoothed against
             a limit three quarters as large and fitted again.
+        lane_side_curvature_spacing: Largest spacing (m) between the
+            vertices of a reference line the curvature cap smooths (default
+            0.25): the bound is resampled to it first, so a turn can spread
+            over vertices and the fitted spline follows them closely.
+        lane_side_curvature_max_weight_step: Most a pass may multiply the
+            weight of a second difference by (default 4) once the smoothing
+            window spans the whole line and a vertex still passes
+            ``max_lane_side_curvature_width``: each such pass weighs those
+            vertices' second differences by their excess squared, capped at
+            this, so the turn moves to where the road has room for it.
+        lane_side_curvature_max_end_turn_rad: Largest angle (radians,
+            default pi/4) between a reference line's held end direction and
+            its bound's first (or last) segment that the curvature cap
+            spreads whichever way it turns: a spline cannot turn at its end,
+            and the S it draws to make an abrupt turn away from the lanes
+            bends towards them.  A bound leaving further off (an end edge
+            cut along the lane) is left to turn there, as spreading it would
+            sweep the line across the lanes.
         lane_offset_sample_spacing: Spacing (m) along a smoothed reference
             line at which its ``<laneOffset>`` and its lanes' widths are
             measured along the line's normal (default 0.15).  Fine enough
@@ -170,6 +189,9 @@ class SplineConstants:
     max_lane_side_curvature_width: float = 0.8
     lane_side_curvature_max_iterations: int = 400
     lane_side_curvature_fit_rounds: int = 4
+    lane_side_curvature_max_weight_step: float = 4.0
+    lane_side_curvature_spacing: float = 0.25
+    lane_side_curvature_max_end_turn_rad: float = math.pi / 4
     lane_offset_sample_spacing: float = 0.15
     lane_offset_fit_tolerance: float = 0.01
     lane_offset_knot_spacing: float = 2.0
