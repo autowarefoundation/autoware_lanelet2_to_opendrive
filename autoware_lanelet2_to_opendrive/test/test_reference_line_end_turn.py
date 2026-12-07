@@ -21,6 +21,7 @@ from autoware_lanelet2_to_opendrive.road_lanelet_geo_mapping import (
 )
 
 SAMPLE_SPACING_M = 0.05
+ROAD_WIDTH_M = 5.0
 
 #: Lanelet 301033 of nishishinjuku (road 668, a left turn in junction 1023,
 #: LHT): its right bound, the reference, leaves the square start edge 39
@@ -103,3 +104,42 @@ def test_a_bound_leaving_its_end_edge_at_an_angle_does_not_fold_the_road(
     road = _road(traffic_rule)
 
     assert worst_fold(road, traffic_rule) < 1.0
+
+
+def _slanted_straight_road(slant_deg: float):
+    """A straight 20 m lane, 5 m wide, whose end edges are cut *slant_deg*
+    off square: its reference is held a few degrees off its bound at each
+    end, which a spline follows without bending tightly anywhere."""
+    shift = ROAD_WIDTH_M * np.tan(np.radians(slant_deg))
+    xs = np.linspace(0.0, 20.0, 21)
+    left_ls = lanelet2.core.LineString3d(
+        1, [lanelet2.core.Point3d(i + 1, float(x), 0.0, 0.0) for i, x in enumerate(xs)]
+    )
+    right_ls = lanelet2.core.LineString3d(
+        2,
+        [
+            lanelet2.core.Point3d(1000 + i, float(x) + shift, -ROAD_WIDTH_M, 0.0)
+            for i, x in enumerate(xs)
+        ],
+    )
+    lanelet = lanelet2.core.Lanelet(1, left_ls, right_ls)
+    lanelet_map = lanelet2.core.LaneletMap()
+    lanelet_map.add(lanelet)
+    return Road.construct_from_lanelet_groups(
+        lanelet_map, [lanelet], road_id=1, traffic_rule="RHT"
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the end-turn measure smooths a road whose spline never folds: 13 laneOffset records",
+)
+def test_a_road_whose_spline_does_not_fold_is_left_on_its_bound():
+    """Only a line that would fold is smoothed: one held a few degrees off its
+    bound keeps running along it, with no ``<laneOffset>`` and its few
+    geometries (nishishinjuku: 85 roads had one, 434 did with the end-turn
+    measure applied to every road, and the map doubled in size)."""
+    road = _slanted_straight_road(3.0)
+
+    assert worst_fold(road, "RHT") < 1.0
+    assert not road.lanes.lane_offsets
