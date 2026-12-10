@@ -756,10 +756,11 @@ def test_a_connector_arrives_along_the_outgoing_lane_however_short(chord):
 
 
 def _poly3_max_curvature(geometry, samples: int = 201) -> float:
-    """Largest |curvature| (1/m) of a normalized ``paramPoly3`` segment."""
+    """Largest |curvature| (1/m) of a ``paramPoly3`` segment."""
+    end = 1.0 if geometry.pRange == "normalized" else geometry.length
     worst = 0.0
     for i in range(samples):
-        p = i / (samples - 1)
+        p = end * i / (samples - 1)
         du = geometry.bU + 2.0 * geometry.cU * p + 3.0 * geometry.dU * p**2
         dv = geometry.bV + 2.0 * geometry.cV * p + 3.0 * geometry.dV * p**2
         ddu = 2.0 * geometry.cU + 6.0 * geometry.dU * p
@@ -768,10 +769,6 @@ def _poly3_max_curvature(geometry, samples: int = 201) -> float:
     return worst
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a millimetre of lateral anchor noise bends a 1 cm connector into an S",
-)
 def test_lateral_anchor_noise_does_not_fold_a_short_connector():
     """Anchors 1 cm apart and 1.1 mm aside do not fold the connector's lane.
 
@@ -810,8 +807,9 @@ def test_lateral_anchor_noise_does_not_fold_a_short_connector():
     geometry = road.plan_view.geometries[0]
 
     assert _poly3_max_curvature(geometry) * lane_width < 1.0
-    u = geometry.aU + geometry.bU + geometry.cU + geometry.dU
-    v = geometry.aV + geometry.bV + geometry.cV + geometry.dV
+    p = 1.0 if geometry.pRange == "normalized" else geometry.length
+    u = geometry.aU + geometry.bU * p + geometry.cU * p**2 + geometry.dU * p**3
+    v = geometry.aV + geometry.bV * p + geometry.cV * p**2 + geometry.dV * p**3
     end = (
         geometry.x + u * math.cos(geometry.hdg) - v * math.sin(geometry.hdg),
         geometry.y + u * math.sin(geometry.hdg) + v * math.cos(geometry.hdg),
