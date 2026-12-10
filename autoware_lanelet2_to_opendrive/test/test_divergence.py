@@ -753,3 +753,67 @@ def test_a_connector_arrives_along_the_outgoing_lane_however_short(chord):
     assert geometry.hdg == pytest.approx(0.0)
     assert _poly3_end_heading(geometry) == pytest.approx(turn, abs=1e-6)
     assert geometry.length >= 0.01
+
+
+def _poly3_max_curvature(geometry, samples: int = 201) -> float:
+    """Largest |curvature| (1/m) of a normalized ``paramPoly3`` segment."""
+    worst = 0.0
+    for i in range(samples):
+        p = i / (samples - 1)
+        du = geometry.bU + 2.0 * geometry.cU * p + 3.0 * geometry.dU * p**2
+        dv = geometry.bV + 2.0 * geometry.cV * p + 3.0 * geometry.dV * p**2
+        ddu = 2.0 * geometry.cU + 6.0 * geometry.dU * p
+        ddv = 2.0 * geometry.cV + 6.0 * geometry.dV * p
+        worst = max(worst, abs(du * ddv - dv * ddu) / math.hypot(du, dv) ** 3)
+    return worst
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a millimetre of lateral anchor noise bends a 1 cm connector into an S",
+)
+def test_lateral_anchor_noise_does_not_fold_a_short_connector():
+    """Anchors 1 cm apart and 1.1 mm aside do not fold the connector's lane.
+
+    Road 147 into road 78 on nishishinjuku: the lanelets continue without a
+    bend (0.05 deg), but the two roads' lane anchors sit 1 cm apart and
+    1.1 mm aside.  The Hermite curve through both then is an S whose
+    curvature (about 66 1/m) times the 2.9 m lane width is far above 1, so
+    the lane's far border runs backwards (the connecting road 337).  A
+    millimetre is fitting noise, well inside the 5 cm endpoint tolerance:
+    the connector drops it rather than fold.
+    """
+    from autoware_lanelet2_to_opendrive.divergence import (
+        _make_zero_length_connecting_road,
+    )
+
+    lane_width = 2.9
+    end_xyz = (0.00994, 0.00112, 0.0)
+    road = _make_zero_length_connecting_road(
+        road_id=1,
+        junction_id=2,
+        incoming_road_id=3,
+        outgoing_road_id=4,
+        incoming_contact=ContactPoint.END,
+        outgoing_contact=ContactPoint.START,
+        start_xyz=(0.0, 0.0, 0.0),
+        end_xyz=end_xyz,
+        min_segment_length=0.01,
+        traffic_rule=TrafficRule.RHT,
+        from_lane=-1,
+        to_lane=-1,
+        lane_width=lane_width,
+        start_heading=0.0,
+        end_heading=0.0,
+        end_lane_width=lane_width,
+    )
+    geometry = road.plan_view.geometries[0]
+
+    assert _poly3_max_curvature(geometry) * lane_width < 1.0
+    u = geometry.aU + geometry.bU + geometry.cU + geometry.dU
+    v = geometry.aV + geometry.bV + geometry.cV + geometry.dV
+    end = (
+        geometry.x + u * math.cos(geometry.hdg) - v * math.sin(geometry.hdg),
+        geometry.y + u * math.sin(geometry.hdg) + v * math.cos(geometry.hdg),
+    )
+    assert math.dist(end, end_xyz[:2]) < 0.005
