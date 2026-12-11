@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import List, Tuple
 
 import lxml.etree as ET
-import pytest
 
 # The widest genuine driving lane is the U-turn of road 192 (16.4 m at its
 # apex); a lane wider than this has run off its lanelet.
@@ -54,10 +53,6 @@ def _driving_lane_widths(xodr_path: Path) -> List[Tuple[float, str, str]]:
     return widths
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="road 671's reference line doubles back at a slanted lanelet cut",
-)
 def test_no_driving_lane_balloons(nishishinjuku_xodr):
     """Every driving lane stays under ``MAX_DRIVING_LANE_WIDTH_M``.
 
