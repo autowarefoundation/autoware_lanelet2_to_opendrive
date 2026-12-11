@@ -267,6 +267,7 @@ def _hermite_connector_geometry(
     start_heading: float,
     end_heading: float,
     min_segment_length: float,
+    lane_width: float = 0.0,
 ) -> ParamPoly3:
     """One ``paramPoly3`` from ``start_xyz`` along ``start_heading`` to ``end_xyz``.
 
@@ -280,10 +281,27 @@ def _hermite_connector_geometry(
     segment of that length when the headings agree.  It still turns onto
     ``end_heading``: lanes that meet at an angle would otherwise meet the
     outgoing lane at that angle, their far borders metres apart.
+
+    A lateral offset between the anchors of at most
+    ``GeometryConstants.divergence_lateral_noise_tolerance`` is dropped
+    where bending through it would fold a lane ``lane_width`` wide: the
+    S-curve's peak curvature, ``6 * offset / chord**2``, times the width
+    above 1 runs the lane's far border backwards.  The curve then ends on
+    the incoming tangent's line, abreast of ``end_xyz``.
     """
     dx = end_xyz[0] - start_xyz[0]
     dy = end_xyz[1] - start_xyz[1]
     chord = math.hypot(dx, dy)
+    along = dx * math.cos(start_heading) + dy * math.sin(start_heading)
+    aside = -dx * math.sin(start_heading) + dy * math.cos(start_heading)
+    if (
+        chord > 0.0
+        and abs(aside) <= DEFAULT_CONFIG.geometry.divergence_lateral_noise_tolerance
+        and 6.0 * abs(aside) / chord**2 * lane_width > 1.0
+    ):
+        dx = along * math.cos(start_heading)
+        dy = along * math.sin(start_heading)
+        chord = abs(along)
     if chord < min_segment_length:
         half_turn = 0.5 * math.atan2(
             math.sin(end_heading - start_heading),
@@ -406,6 +424,9 @@ def _make_zero_length_connecting_road(
             start_heading,
             start_heading if end_heading is None else end_heading,
             min_segment_length,
+            lane_width=max(
+                lane_width, lane_width if end_lane_width is None else end_lane_width
+            ),
         )
         length = geometry.length
     plan_view = PlanView(geometries=[geometry])
