@@ -22,6 +22,13 @@ class GeometryConstants:
             regular road's mirrored endpoint. Sanity gate for issue #291.
         divergence_min_segment_length: Floor (m) on synthetic divergence/merge
             connecting-road geometry length. Issue #291.
+        divergence_lateral_noise_tolerance: Largest lateral offset (m) between
+            a synthetic connector's two anchors that is treated as fitting
+            noise. Where the connector is so short that bending through that
+            offset would fold its lane (the S-curve's curvature times the lane
+            width above 1), the connector ignores it and runs along the
+            incoming tangent instead, missing the outgoing anchor by at most
+            this much -- a tenth of the 5 cm junction endpoint tolerance.
         divergence_default_lane_width: Default width (m) emitted on synthetic
             divergence/merge connecting-road lanes so the rendered XODR
             ``<width>`` element is always present. Issue #291.
@@ -48,6 +55,7 @@ class GeometryConstants:
     point_distance_threshold: float = 0.001
     divergence_endpoint_tolerance: float = 0.5
     divergence_min_segment_length: float = 0.01
+    divergence_lateral_noise_tolerance: float = 0.005
     divergence_default_lane_width: float = 3.5
     sidewalk_height: float = 0.15
     spatial_grid_min_cell_size: float = 1.0
