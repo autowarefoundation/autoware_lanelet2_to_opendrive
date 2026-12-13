@@ -1224,6 +1224,13 @@ def build_mapping(
     """
     offset_x, offset_y = mgrs_offset
 
+    # The conversion builds its roads from the map with its short roads
+    # absorbed; match against the same lanelets, then place each absorbed
+    # lanelet where the one it joined is.
+    from .short_road_absorption import absorb_short_lanelet_groups
+
+    lanelet_map, absorbed_lanelets = absorb_short_lanelet_groups(lanelet_map)
+
     # -- Pre-compute lanelet boundary data --------------------------------
 
     lanelet_left: dict[int, np.ndarray] = {}  # lanelet_id -> (N,2)
@@ -1646,6 +1653,10 @@ def build_mapping(
         )
         tqdm.write(msg)
         logger.warning(msg)
+
+    for absorbed, kept in absorbed_lanelets.items():
+        if kept in mapping:
+            mapping[absorbed] = mapping[kept]
 
     return GeoRoadLaneletMapping(
         xodr_sha256=xodr_sha256,
