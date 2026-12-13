@@ -25,6 +25,8 @@ from autoware_lanelet2_to_opendrive.main import convert_lanelet2_to_opendrive
 from autoware_lanelet2_to_opendrive.opendrive.road import Road, _evaluate_lane_width
 from autoware_lanelet2_to_opendrive.road_lanelet_geo_mapping import (
     _sample_reference_line_from_road,
+    build_mapping,
+    validate_mapping_consistency,
 )
 from autoware_lanelet2_to_opendrive.short_road_absorption import (
     absorb_short_lanelet_groups,
@@ -235,3 +237,21 @@ def test_the_absorbed_road_does_not_fold():
     assert len(result.roads) == 1
     assert worst_fold(result.roads[0]) < 1.0
     assert np.isfinite(result.roads[0].length)
+
+
+@pytest.mark.xfail(strict=True, reason="the geometric mapping does not absorb")
+def test_the_geometric_mapping_agrees_on_the_absorbed_lanelets():
+    """``analyze`` re-derives the mapping from the map's geometry; it must
+    place the absorbed lanelets where the conversion did."""
+    config = ConversionConfig(
+        origin=OriginSpec(mgrs_code="54SUE"),
+        traffic_rule="LHT",
+    )
+    opendrive, _, lanelet_to_road_and_lane, *_ = convert_lanelet2_to_opendrive(
+        _map(), config
+    )
+
+    geo = build_mapping(_map(), opendrive.roads, (0.0, 0.0), "", "")
+
+    assert geo.lanelet_to_road_and_lane == lanelet_to_road_and_lane
+    assert validate_mapping_consistency(lanelet_to_road_and_lane, geo, strict=False)
