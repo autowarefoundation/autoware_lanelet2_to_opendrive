@@ -239,7 +239,6 @@ def test_the_absorbed_road_does_not_fold():
     assert np.isfinite(result.roads[0].length)
 
 
-@pytest.mark.xfail(strict=True, reason="the geometric mapping does not absorb")
 def test_the_geometric_mapping_agrees_on_the_absorbed_lanelets():
     """``analyze`` re-derives the mapping from the map's geometry; it must
     place the absorbed lanelets where the conversion did."""
