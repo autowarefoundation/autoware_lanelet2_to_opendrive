@@ -29,6 +29,16 @@ class GeometryConstants:
             width above 1), the connector ignores it and runs along the
             incoming tangent instead, missing the outgoing anchor by at most
             this much -- a tenth of the 5 cm junction endpoint tolerance.
+        short_road_length_to_width: A road of lanelets no longer than this
+            many times its width is too short to turn in: where it meets the
+            road before or after it lane for lane (each lanelet has one
+            lanelet across that end, and that one has no other), it is
+            absorbed into that road, its lanelets merged into the other's
+            (:mod:`~autoware_lanelet2_to_opendrive.short_road_absorption`).
+            Its bound may run several degrees off its neighbours' over a
+            metre or two; a reference line that has to follow it and meet
+            the neighbours tangent to them bends through an S there, which
+            folds a border as far away as the road is wide.
         divergence_default_lane_width: Default width (m) emitted on synthetic
             divergence/merge connecting-road lanes so the rendered XODR
             ``<width>`` element is always present. Issue #291.
@@ -56,6 +66,7 @@ class GeometryConstants:
     divergence_endpoint_tolerance: float = 0.5
     divergence_min_segment_length: float = 0.01
     divergence_lateral_noise_tolerance: float = 0.005
+    short_road_length_to_width: float = 1.0
     divergence_default_lane_width: float = 3.5
     sidewalk_height: float = 0.15
     spatial_grid_min_cell_size: float = 1.0

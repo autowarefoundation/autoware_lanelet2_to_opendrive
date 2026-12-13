@@ -105,7 +105,6 @@ def _routing_graph(lanelet_map: LaneletMap) -> lanelet2.routing.RoutingGraph:
     return lanelet2.routing.RoutingGraph(lanelet_map, rules)
 
 
-@pytest.mark.xfail(strict=True, reason="short roads are not absorbed yet")
 def test_a_road_shorter_than_it_is_wide_is_absorbed_into_its_successor():
     absorbed_map, aliases = absorb_short_lanelet_groups(_map())
 
@@ -121,7 +120,6 @@ def test_a_road_shorter_than_it_is_wide_is_absorbed_into_its_successor():
     assert graph.adjacentRight(merged[16]) or graph.right(merged[16])
 
 
-@pytest.mark.xfail(strict=True, reason="short roads are not absorbed yet")
 def test_the_absorbed_lanelets_map_to_the_road_of_the_one_they_joined():
     config = ConversionConfig(
         origin=OriginSpec(mgrs_code="54SUE"),
@@ -156,7 +154,6 @@ def test_a_short_road_is_not_absorbed_into_a_road_it_does_not_continue_lane_for_
     assert aliases == {}
 
 
-@pytest.mark.xfail(strict=True, reason="short roads are not absorbed yet")
 def test_absorption_keeps_regulatory_elements_and_the_longer_lanelets_tags():
     lanelet_map = _map()
     sign_way = LineString3d(
@@ -229,7 +226,6 @@ def test_the_unabsorbed_road_folds():
     assert worst_fold(result.roads[0]) > 1.0
 
 
-@pytest.mark.xfail(strict=True, reason="short roads are not absorbed yet")
 def test_the_absorbed_road_does_not_fold():
     absorbed_map, _ = absorb_short_lanelet_groups(_map())
     result = Road.construct_from_lanelet_map(

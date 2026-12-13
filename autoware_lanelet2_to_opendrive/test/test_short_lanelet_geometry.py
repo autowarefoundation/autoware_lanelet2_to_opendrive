@@ -4,7 +4,13 @@
 (10 m -> 0.3 m -> 10 m). The 0.3 m lanelet used to be emitted as
 ``<road length="0"><planView/>`` because its only ParamPoly3 segment was
 dropped for being shorter than ``parampoly3.min_segment_length``; a road
-without geometry crashes CARLA's OpenDRIVE parser.
+without geometry crashes CARLA's OpenDRIVE parser.  (That case is covered on its own by
+``test_param_poly3.py::test_spline_shorter_than_minimum_becomes_straight_segment``.)
+
+The 0.3 m lanelet is now shorter than it is wide and continues the next
+lanelet lane for lane, so it is absorbed into the next lanelet's road
+(:mod:`autoware_lanelet2_to_opendrive.short_road_absorption`): the map
+becomes two roads, the second 10.3 m long.
 """
 
 import subprocess
@@ -45,14 +51,14 @@ def test_every_road_has_planview_geometry(tmp_path: Path) -> None:
     out = _run_convert(tmp_path)
     root = ET.parse(str(out)).getroot()
     roads = root.findall("road")
-    assert len(roads) == 3, f"expected one road per lanelet, got {len(roads)}"
+    assert len(roads) == 2, f"expected the 0.3 m lanelet absorbed, got {len(roads)}"
     for road in roads:
         assert road.findall(
             "planView/geometry"
         ), f"road {road.get('id')} has no geometry"
         assert float(road.get("length")) > 0.0, f"road {road.get('id')} has zero length"
-    shortest = min(float(road.get("length")) for road in roads)
-    assert shortest == pytest.approx(0.3, abs=0.05)
+    lengths = sorted(float(road.get("length")) for road in roads)
+    assert lengths[1] - lengths[0] == pytest.approx(0.3, abs=0.05)
 
 
 def test_short_lanelet_fixture_passes_qc_validate(tmp_path: Path) -> None:
@@ -63,7 +69,7 @@ def test_short_lanelet_fixture_passes_qc_validate(tmp_path: Path) -> None:
 
 
 def test_short_lanelet_fixture_loads_in_carla(tmp_path: Path) -> None:
-    """CARLA's OpenDRIVE parser must accept the 0.3 m road."""
+    """CARLA's OpenDRIVE parser must accept the map."""
     carla = pytest.importorskip("carla")
     out = _run_convert(tmp_path)
     carla_map = carla.Map("short_lanelet_mini", out.read_text())

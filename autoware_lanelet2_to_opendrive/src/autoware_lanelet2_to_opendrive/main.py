@@ -1113,6 +1113,21 @@ class _Lanelet2ToOpenDRIVEConverter:
         """
         print("Converting Lanelet2 map to OpenDRIVE format...")
 
+        # Step 0: Merge roads too short for their width into the road they
+        # continue (their reference line would fold a border otherwise).
+        from autoware_lanelet2_to_opendrive.short_road_absorption import (
+            absorb_short_lanelet_groups,
+        )
+
+        self.lanelet_map, absorbed_lanelets = absorb_short_lanelet_groups(
+            self.lanelet_map
+        )
+        if absorbed_lanelets:
+            print(
+                f"Absorbed {len(absorbed_lanelets)} lanelet(s) of short roads "
+                "into the roads they continue"
+            )
+
         # Step 1: Build regular roads from non-junction lanelets
         regular_result = self._build_regular_roads()
         regular_roads = regular_result.roads
@@ -1242,6 +1257,11 @@ class _Lanelet2ToOpenDRIVEConverter:
         )
 
         link_lanes_to_synthetic_connectors(synthetic_connectors, all_roads)
+
+        # An absorbed lanelet lies on the road and lane of the one it joined.
+        for absorbed, kept in absorbed_lanelets.items():
+            if kept in lanelet_to_road_and_lane:
+                lanelet_to_road_and_lane[absorbed] = lanelet_to_road_and_lane[kept]
 
         # Step 5: Extract and assign signals. Reuse the same routing graph the
         # divergence / junction-completion / connection passes already share —
